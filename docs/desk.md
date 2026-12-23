@@ -2,6 +2,18 @@
 
 Open the grid next to Settings in Control Center, launch **Rusti Desk** from the app list, or run `rusti-desk`. The sidebar remains 36 logical pixels wide by default. Desk runs only while its window is open. It uses Python 3.11+, PyGObject and GTK 4.16+. The shell itself has no additional dependencies.
 
+## Install Rusti Desk
+
+After [building Rusti](../README.md#build-and-install-from-source), make sure the session can find `rustictl` and `rusti-desk` on its `PATH`. For a per-user installation with `~/.local/bin` on that path, run these commands from the repository root. They replace any previous user copies of the helper and its menu entry.
+
+```sh
+/usr/bin/python3 -I scripts/check-desk.py
+install -Dm755 scripts/rusti-desk "$HOME/.local/bin/rusti-desk"
+install -Dm644 scripts/rusti-desk.desktop "${XDG_DATA_HOME:-$HOME/.local/share}/applications/rusti-desk.desktop"
+```
+
+The check uses temporary data. The helper needs GTK 4 introspection bindings available to `/usr/bin/python3`. Herdr integration is optional. The KI-Cockpit button requires a separately installed local dashboard.
+
 ## Everyday use
 
 - **Notifications.** Opening the history leaves unread counts intact. Use Unread, Mark all read or Dismiss group. Group actions only affect the displayed revisions. An unread critical alert moves up and has priority over ordinary old messages in the 50-entry memory buffer. The most recent ten entries remain eligible even if older entries are all critical. Stopping Rusti clears this buffer.

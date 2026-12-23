@@ -4,14 +4,14 @@ See the [roadmap](ROADMAP.md) for planned work. Entries below describe changes a
 
 ## Unreleased
 
-## 0.3.0-beta.1 · Local build · 2026-12-23
+## 0.3.0-beta.1 · 2026-12-23
 
 - [Rusti Desk](docs/desk.md) opens from the Control Center. Today, Agents, Projects, Clipboard, Shortcuts and Settings run on demand.
+- Agents groups terminals by Herdr space, brings pending requests to the top and lets you jump to a space or agent.
 - Notification history supports explicit read status, unread filtering, dismissal by group and priority for critical alerts. Screen capture suppresses notification banners on recognized streams.
 - Due reminders go into a private, bounded inbox with snooze and completion.
 - The launcher requires confirmation for logout, filters agents and clipboard with Ctrl+G, and reopens individual workspace applications with Ctrl+number.
 - Displays recalls matching profiles for a manual trial. The local installer supports switching previously staged builds.
-
 
 ## 0.2.0-beta.1 · 2026-12-23
 

@@ -1,12 +1,10 @@
 # Rusti
 
-[Local desktop beta · Rusti Desk, shortcuts and rollback](docs/desk.md)
-
 **A Linux desktop shell for the Umbriel Wayland compositor, built with Rust, GTK 4 and Layer Shell.** A 36-pixel sidebar keeps workspaces, pinned apps and status indicators within reach. Open the launcher or Control Center when you need more room.
 
 [Build from source](#build-and-install-from-source) · [User guide](docs/reference.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Report a bug](https://github.com/nerdislb/rusti-shell/issues) · [MIT](LICENSE)
 
-> **First public beta · v0.2.0-beta.1**
+> **Public beta · [v0.3.0-beta.1](https://github.com/nerdislb/rusti-shell/releases/tag/v0.3.0-beta.1)**
 > This is a source release for testing. Keep a working login available. External monitor hotplug, real-device volume mixing and multi-day use still need wider testing.
 
 <p>
@@ -18,6 +16,7 @@
 
 ## What you can do
 
+- **Plan your day in [Rusti Desk](docs/desk.md).** Check your agenda, snooze reminders, open project workspaces and see which Herdr agents need a response. The optional companion runs only while its window is open.
 - **Stay on the keyboard.** Find an app, switch windows, calculate, search a folder or open a project on its own workspace.
 - **Manage your desktop.** Adjust volume, brightness and power profiles, review notifications or switch between Mist, Ink, Sage and Ember.
 - **Choose what appears.** Pin apps, collapse groups and add custom widgets. Optional integrations include local notes, read-only iCloud calendars and coding agent status.
@@ -27,11 +26,13 @@
 On Linux, install a current Rust toolchain with Cargo (edition 2024), a C toolchain, `pkg-config` and the development files for GTK 4.16+ and `gtk4-layer-shell`. Native panel blur needs GTK 4.24+ and compositor support. To build this beta in a new directory, run the following commands.
 
 ```sh
-git clone --branch v0.2.0-beta.1 --depth 1 https://github.com/nerdislb/rusti-shell.git
+git clone --branch v0.3.0-beta.1 --depth 1 https://github.com/nerdislb/rusti-shell.git
 cd rusti-shell
 cargo build --release --bins --locked
 target/release/rustictl --version
 ```
+
+Cargo builds the shell and command-line client. For the grid button in Control Center, [install the optional Rusti Desk helper](docs/desk.md#install-rusti-desk) separately.
 
 To stage both binaries without replacing a running installation, use a fresh directory. These commands do not start a daemon, change your configuration or register a login:
 
