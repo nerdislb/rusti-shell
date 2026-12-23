@@ -53,6 +53,34 @@ with tempfile.TemporaryDirectory() as tmp:
     env["options"](quick=["Agents","Projects"])
     env["options"](city="")
     assert load(env["OPTIONS"],{})["quick"]==["Agents","Projects"]
+    spaces = env["space_rows"]({"spaces":[{"id":"s0","name":"Empty","tabs":[]},
+        {"id":"s2","name":"Demo","tabs":[{"name":"Tests","terminals":[
+            {"app":"omp","status":"idle","terminal":"t2"},
+            {"app":"Claude","status":"blocked","terminal":"t3"},
+            {"app":"Codex","status":"working","terminal":"--bad"},
+            {"terminal":"t4"}]}]}]})
+    assert [s[2] for s in spaces]==["s2","s0"]
+    assert [r[3] for r in spaces[0][3]]==["t3","t2"]
+    assert spaces[0][3][0][2]=="Waiting for you"
+    focus=env["focus_herdr"]
+    original=focus.__globals__["run"]
+    calls=[]
+    wid="0abcdef0123456789abcdef012345678"
+    def fake_run(argv):
+        calls.append(argv)
+        return json.dumps([{"app_id":"herdr-app","id":wid}]).encode()
+    try:
+        focus.__globals__["run"]=fake_run
+        focus("herdr-app","herdr-app","t3")
+        assert calls[1:]==[["herdr-app","do","agent.focus","--terminal","t3"],
+                            ["umbriel","msg","window-focus",wid]]
+        focus("herdr-app","herdr-app","s2",True)
+        assert calls[-2]==["herdr-app","do","space.select","--id","s2"]
+        rejected(lambda:focus("herdr-app","unavailable","t3"))
+        assert calls[-1]==["umbriel","windows","--json"]
+    finally:
+        focus.__globals__["run"]=original
+    print("Desk agent groups, priority, invalid targets, focus routing and missing window: OK")
     today=date(2026,1,1)
     assert env['agenda_today']([1,[["Team",[["2026-01-01","2026-01-02","Review"],
                               ["2025-12-31","2026-01-01","Yesterday"]]]]],today)==[("All day","Review")]

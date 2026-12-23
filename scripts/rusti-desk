@@ -164,6 +164,64 @@ def run(argv, timeout=4):
     return sp.run(argv, capture_output=True, timeout=timeout, check=True).stdout
 
 
+def space_rows(snapshot):
+    """Keep only short labels and validated navigation targets, never screen contents."""
+    def clean(value):
+        return "".join(c for c in str(value or "") if c.isprintable())[:48].strip()
+
+    def valid(value):
+        return isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9./_-]{0,127}", value)
+
+    ranks = {"blocked": 0, "error": 1, "done": 2, "working": 3, "idle": 4}
+    spaces = []
+    for space in snapshot["spaces"][:64]:
+        if not valid(space.get("id")):
+            continue
+        rows = []
+        for tab in space.get("tabs", []):
+            for term in tab.get("terminals", []):
+                if not term.get("app") or not valid(term.get("terminal")):
+                    continue
+                status = clean(term.get("status")) or "unknown"
+                name = clean(term.get("name") or tab.get("name"))
+                app = clean(term["app"])
+                title = f"{app}  ·  {name}" if name else app
+                state = {"blocked":"Waiting for you", "done":"Ready for review"}.get(status, status.capitalize())
+                rows.append((ranks.get(status, 3), title, state, term["terminal"]))
+        rows.sort()
+        spaces.append((rows[0][0] if rows else 5, clean(space.get("name")) or "Untitled",
+                       space["id"], rows))
+    return sorted(spaces)
+
+
+def agent_snapshot():
+    counts = json.loads(run(["rustictl", "status", "--json"])).get("agents")
+    if counts is None:
+        return None, None
+    try:
+        config = tomllib.loads(read(CONF/"config.toml", 1048576, False).decode())["agents"]
+        focus = config["focus"]
+        if (not Path(focus[0]).is_absolute() or Path(focus[0]).name != "herdr-app"
+                or focus[1:] != ["do", "agent.focus", "--terminal"]):
+            return counts, None
+        snapshot = json.loads(run([focus[0], "ls"], timeout=2))
+        return counts, (focus[0], config.get("window"), space_rows(snapshot))
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, sp.SubprocessError):
+        return counts, None
+
+
+def focus_herdr(program, window, target, space=False):
+    action = ["space.select", "--id"] if space else ["agent.focus", "--terminal"]
+    windows = json.loads(run(["umbriel", "windows", "--json"]))
+    candidates = [w for w in windows if window and w.get("app_id") == window]
+    require(len(candidates) == 1, "Open a single Herdr window to jump directly.")
+    wid = candidates[0]["id"]
+    require(isinstance(wid, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}", wid),
+            "Cannot identify the Herdr window.")
+    run([program, "do", *action, target])
+    run(["umbriel", "msg", "window-focus", wid])
+
+
 def add_project(name, folder, apps):
     path = Path(folder).expanduser()
     require(re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", name), "Use letters, numbers, - or _ for the workspace.")
@@ -473,27 +531,56 @@ class Desk(Gtk.Application):
             self.row(stamp+"     "+title)
 
     def agents(self):
-        self.add(label("Herdr · selects the most urgent group first. Open an agent to respond there.","desk-note"))
-        summary=label("Reading Rusti…","desk-item")
-        self.add(summary)
-        def refresh():
-            if self.page!="Agents" or not self.win.get_visible():
-                return False
-            def show(data):
-                counts=data.get("agents")
-                summary.set_label("\n".join(f"{counts[k]:2}    {text}" for k,text in
-                    [("blocked","Waiting for you"),("error","Errors"),("finished","Ready for review"),
-                     ("working","Working"),("idle","Idle")]) if counts is not None else "Herdr integration is off.")
-                GLib.timeout_add_seconds(4,lambda: refresh() if self.generation==token else False)
-            self.task(lambda:json.loads(run(["rustictl","status","--json"])),show)
-            return False
         token=self.generation
+        summary=label("Reading Rusti…","desk-item")
+        details=box()
+        self.add(summary,append(box(True),self.action("All agents",lambda:self.launch("Agents")),
+                 self.action("Projects",lambda:self.launch("Projects")),
+                 self.action("KI-Cockpit ↗",self.cockpit)),details)
+        self.add(label("All agents includes helpers. Ctrl+G in that list filters requests, errors and unseen results.","desk-note"))
+        previous = None
+
+        def display(result):
+            nonlocal previous
+            counts, data = result
+            if counts is None:
+                summary.set_label("Herdr integration is off.")
+            else:
+                summary.set_label("   ·   ".join(f"{counts[k]} {text}" for k,text in
+                    [("blocked","waiting"),("error","errors"),("finished","to review"),
+                     ("working","working"),("idle","idle")]))
+            if previous == result:
+                return
+            previous = result
+            while child := details.get_first_child():
+                details.remove(child)
+            if not data:
+                if counts is not None:
+                    details.append(label("Space details unavailable. Use All agents.","desk-note"))
+                return
+            program,window,spaces=data
+            if not spaces:
+                details.append(label("No Herdr spaces open.","desk-note"))
+            for _,name,sid,rows in spaces:
+                count = f"{len(rows)} agent" + ("" if len(rows)==1 else "s")
+                details.append(append(box(True),label(f"{name}   ·   {count}","desk-section"),
+                    self.action("Open space",lambda s=sid:focus_herdr(program,window,s,True),"flat")))
+                for rank,title,state,tid in rows:
+                    row=append(box(True),label(title),label(state,"desk-note"),
+                        self.action("Open",lambda t=tid:focus_herdr(program,window,t),
+                                    "suggested-action" if rank<2 else ""))
+                    row.add_css_class("desk-item")
+                    details.append(row)
+
+        def refresh():
+            if token!=self.generation or not self.win.get_visible():
+                return False
+            def show(result):
+                display(result)
+                GLib.timeout_add_seconds(4,refresh)
+            self.task(agent_snapshot,show)
+            return False
         GLib.idle_add(refresh)
-        self.add(self.action("Open live agent list",lambda:self.launch("Agents"),"suggested-action"),
-                 label("Ctrl+G filters the list to requests, errors and unseen results. Enter jumps to the selected agent.","desk-note"))
-        self.section("Workspace")
-        self.row("Project sessions",self.action("Open",lambda:self.launch("Projects")))
-        self.row("OpenBot · usage and project overview",self.action("Cockpit ↗",self.cockpit))
 
     def projects(self):
         self.add(label("Save a named workspace and its apps. Enter opens the workspace. Ctrl+1, Ctrl+2 and so on reopen just one app in the listed order.","desk-note"))
