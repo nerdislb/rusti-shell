@@ -1,0 +1,97 @@
+# rusti default configuration
+# Copy to ~/.config/rusti/config.toml or set RUSTI_CONFIG_DIR.
+
+# Fixed palette; wallpaper_accents below can override the accent.
+[appearance]
+profile = "custom" # theme.toml, or choose "mist", "ink", "sage", "ember"
+
+[bar]
+width = 36
+opacity = 0.72
+# Optional: add "widget:ai-usage" after "workspaces" and see docs/ai-usage.md.
+start = ["clock", "workspaces"]
+center = ["dock"]
+end = ["group:tray", "group:system", "status"]
+
+[[bar.groups]]
+id = "tray"
+modules = ["notifications", "tray"]
+collapsed = true
+
+[[bar.groups]]
+id = "system"
+modules = ["lid-awake", "system"]
+collapsed = true
+
+[animations]
+enabled = true
+duration_ms = 150 # 100–200
+intensity = 100 # 0–100; 0 disables motion
+
+[clock]
+format_hour = "%H"
+format_minute = "%M"
+tooltip_format = "%A, %d %B %Y"
+
+# Optional read-only iCloud agenda (see docs/reference.md for setup).
+# [calendar]
+# icloud_helper = "/usr/local/lib/rusti/rusti-icloud"
+# auto_sync = true # every 30 minutes
+# show_next = true # includes the next title in the clock tooltip
+
+[dock]
+pinned = ["foot", "helium", "dev.noctalia.luciole"]
+icon_size = 18
+
+[services]
+metrics_interval_secs = 4
+osd_timeout_ms = 1800
+audio_step_percent = 5
+brightness_step_percent = 5
+max_volume_percent = 100
+lock_command = "swaylock -f"
+
+[launcher]
+# Absolute directory; the selected path is appended as one argument.
+wallpaper_dir = ""
+wallpaper_command = [] # e.g. ["awww", "img"]
+# Opt-in local note folders searched on demand in the launcher's Notes mode.
+# note_dirs = ["/home/user/notes"]
+file_dirs = []      # folders shown in Files mode; empty = home directory
+file_hidden = false # include paths with hidden components
+wallpaper_accents = false
+export_umbriel_colors = false
+wallpaper_rotation_secs = 0 # 0 disables periodic rotation; 10–86400 enables it
+wallpaper_rotation_collection = "all" # "all" or "favorites"
+# Optional project shortcuts (literal argv only, no shell expansion):
+# [[launcher.projects]]
+# name = "rusti"
+# path = "/home/user/src/rusti"
+# command = ["foot"]
+# workspace = "rusti"                    # optional: open there, or only switch if it has windows
+# apps = [["code", "."], ["firefox"]]    # optional: started after command, at most 8
+
+# Optional read-only list of coding agents (see docs/reference.md). Also add "agents" to
+# a [bar] section for the counter.
+# [agents]
+# command = ["/home/user/.local/bin/herdr-core", "events", "--json"]
+# socket = "/run/user/1000/herdr-core/default.sock" # wait for a running core
+# focus = ["/home/user/.local/bin/herdr-app", "do", "agent.focus", "--terminal"]
+# window = "herdr-app"
+# notify = false
+
+[capture]
+screenshot_dir = "" # absolute folder; empty uses Screenshots in the XDG pictures folder
+recording_dir = "" # absolute folder; empty uses Recordings in the XDG videos folder
+card_timeout_ms = 6000 # 1000–120000; 0 only copies and shows no card
+editor = [] # e.g. ["satty", "--filename"]; the image path is appended
+ocr = [] # e.g. ["tesseract", "-l", "eng"]; the image path and "stdout" are appended
+audio = false # also record the default audio output
+
+# To enable a custom pill, add "widget:inbox" to a [bar] section or group
+# and uncomment the table header. No command is needed for socket updates:
+# rustictl widget set inbox '{"text":"3","tooltip":"Unread","class":"new"}'
+# [widgets.inbox]
+# command = ["my-status", "--json"]
+# interval_secs = 60  # use stream = true instead for JSON Lines
+# on_click = ["my-status", "--open"]

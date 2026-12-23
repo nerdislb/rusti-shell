@@ -1,0 +1,408 @@
+#!/usr/bin/python3 -I
+"""Stream a compact AI quota widget and expandable dashboard payload to Rusti."""
+
+import argparse
+from datetime import datetime
+import json
+import signal
+import subprocess
+import sys
+import time
+
+MAX_BYTES = 256 * 1024
+MAX_WIDGET_BYTES = 8192
+MAX_TOOLTIP_BYTES = 1024
+MAX_PANEL_SECTIONS = 16
+MAX_PANEL_METERS_PER_PROVIDER = 8
+MAX_PANEL_TOTAL_METERS = 64
+MAX_PANEL_WARNING_BYTES = 160
+MAX_PANEL_SUBTITLE_BYTES = 160
+MAX_PANEL_SUMMARY_BYTES = 96
+MAX_PANEL_LABEL_BYTES = 64
+MAX_PANEL_DETAIL_BYTES = 128
+DEFAULT_WARN_PERCENT = 80
+DEFAULT_CRITICAL_PERCENT = 95
+
+PROVIDERS = {
+    "anthropic": ("CL", "Claude (Anthropic)"),
+    "openai": ("OA", "OpenAI"),
+    "antigravity": ("AG", "Antigravity"),
+}
+SEVERITY = {"mid": 1, "high": 2, "critical": 3}
+STATE_RANK = {"ready": 0, "stale": 0, "warning": 1, "critical": 2}
+WINDOWS = {18000: "5h", 86400: "Daily", 604800: "Weekly"}
+
+
+def clamp_utf8(text, max_bytes, suffix="..."):
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    suffix_bytes = suffix.encode("utf-8")
+    if max_bytes <= len(suffix_bytes):
+        return raw[:max_bytes].decode("utf-8", errors="ignore")
+    budget = max_bytes - len(suffix_bytes)
+    cut = raw[:budget].decode("utf-8", errors="ignore")
+    return cut + suffix
+
+
+def format_window_label(metric, seen):
+    label = str(metric.get("label", "")).lower()
+    seconds = metric.get("window_secs")
+    window = WINDOWS.get(seconds, "Quota") if type(seconds) is int else "Quota"
+    for name in ("Gemini", "Claude", "Sonnet", "Opus", "Third-party", "Extra usage"):
+        if label.startswith(name.lower()):
+            window = name if window == "Quota" else f"{name} {window}"
+            break
+    seen[window] = seen.get(window, 0) + 1
+    if seen[window] > 1:
+        window += f" ({seen[window]})"
+    return clamp_utf8(window, MAX_PANEL_LABEL_BYTES)
+
+
+def format_reset(metric):
+    try:
+        reset = datetime.fromisoformat(metric["reset_at"]).astimezone()
+        stamp = reset.strftime("%b %d %H:%M")
+        return f"resets {stamp}", clamp_utf8(f"Resets {stamp}", MAX_PANEL_DETAIL_BYTES)
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return "reset unknown", "Reset time unknown"
+
+
+def meter_state(metric, stale, warn_percent, critical_percent):
+    if stale:
+        return "stale"
+    percent = metric["percent"]
+    if critical_percent > 0 and percent >= critical_percent:
+        return "critical"
+    if warn_percent > 0 and percent >= warn_percent:
+        return "warning"
+    return "ready"
+
+
+def reading(metric, seen, stale=False, warn_percent=DEFAULT_WARN_PERCENT, critical_percent=DEFAULT_CRITICAL_PERCENT):
+    window = format_window_label(metric, seen)
+    tooltip_when, panel_when = format_reset(metric)
+    state = meter_state(metric, stale, warn_percent, critical_percent)
+    tooltip_line = f"{window}: {metric['percent']}% used, {tooltip_when}"
+    panel_meter = {
+        "label": window,
+        "percent": metric["percent"],
+        "detail": panel_when,
+        "state": state,
+    }
+    return tooltip_line, panel_meter
+
+
+def headline(provider, metrics):
+    # Noctalia's auto mode follows the first shared window unless another is full.
+    shared = [m for m in metrics if not m.get("model_pool")] or metrics
+    for metric in shared:
+        if metric["percent"] == 100:
+            return metric
+    if provider == "antigravity":
+        first = {}
+        for metric in shared:
+            first.setdefault(str(metric.get("label")), metric)
+        return max(first.values(), key=lambda m: m["percent"])
+    return shared[0]
+
+
+def format_warning_banner(alerts):
+    if not alerts:
+        return ""
+    alerts.sort(key=lambda item: (STATE_RANK.get(item[0], 0), item[1]), reverse=True)
+    top_state, top_pct, top_provider, top_window = alerts[0]
+    if top_pct == 100:
+        lead = f"{top_provider} {top_window} reached 100%"
+    elif top_state == "critical":
+        lead = f"{top_provider} {top_window} at {top_pct}% (critical)"
+    else:
+        lead = f"{top_provider} {top_window} at {top_pct}% (near limit)"
+    if len(alerts) > 1:
+        text = f"{len(alerts)} quota warnings · {lead}"
+    else:
+        text = lead
+    return clamp_utf8(text, MAX_PANEL_WARNING_BYTES)
+
+
+def clamp_tooltip(text):
+    if len(text.encode("utf-8")) <= MAX_TOOLTIP_BYTES:
+        return text
+    suffix = "\n..."
+    budget = MAX_TOOLTIP_BYTES - len(suffix.encode("utf-8"))
+    cut = text.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
+    if "\n" in cut:
+        cut = cut.rsplit("\n", 1)[0]
+    return cut + suffix
+
+
+def format_section_summary(base_parts, shown_meters, total_meters):
+    parts = list(base_parts)
+    if total_meters > shown_meters:
+        parts.append(f"Showing {shown_meters} of {total_meters}")
+    return clamp_utf8(" · ".join(parts), MAX_PANEL_SUMMARY_BYTES)
+
+
+def fit_widget_bytes(data, section_meta=None):
+    panel = data.get("panel")
+    if not isinstance(panel, dict):
+        return data
+    sections = panel.get("sections")
+    if not isinstance(sections, list):
+        return data
+    meta = section_meta if section_meta is not None else [([], len(s.get("meters", []))) for s in sections]
+
+    def total_meters():
+        return sum(len(s.get("meters", [])) for s in sections)
+
+    def exceeds_limits():
+        return total_meters() > MAX_PANEL_TOTAL_METERS or len(json.dumps(data).encode("utf-8")) > MAX_WIDGET_BYTES
+
+    # Trim excess meter rows evenly from the largest sections first until both the
+    # 64-meter structural cap and the 8192-byte wire limit are satisfied.
+    while exceeds_limits():
+        longest_idx = max(
+            range(len(sections)),
+            key=lambda i: len(sections[i].get("meters", [])),
+            default=None,
+        )
+        if longest_idx is None or not sections[longest_idx].get("meters"):
+            break
+        sections[longest_idx]["meters"].pop()
+        base_parts, orig_total = meta[longest_idx]
+        sections[longest_idx]["summary"] = format_section_summary(
+            base_parts, len(sections[longest_idx]["meters"]), orig_total
+        )
+
+    # Fall back to dropping trailing sections if the payload still exceeds the cap.
+    while len(json.dumps(data).encode("utf-8")) > MAX_WIDGET_BYTES and sections:
+        sections.pop()
+        if meta:
+            meta.pop()
+    return data
+
+
+def widget(
+    report,
+    warn_percent=DEFAULT_WARN_PERCENT,
+    critical_percent=DEFAULT_CRITICAL_PERCENT,
+    now=None,
+):
+    checked_at = (now or datetime.now().astimezone()).strftime("%H:%M")
+    rows = []
+    failures = []
+    unavailable_sections = []
+    alerts = []
+    any_stale = False
+    any_fresh = False
+
+    entries = report.get("entries") if isinstance(report, dict) else None
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+            continue
+        provider = entry["id"].partition("@")[0]
+        if provider not in PROVIDERS:
+            continue
+        tag, name = PROVIDERS[provider]
+        raw = entry.get("metrics")
+        metrics = []
+        if isinstance(raw, list):
+            for item in raw:
+                pct = item.get("percent") if isinstance(item, dict) else None
+                if type(pct) is int and 0 <= pct <= 100:
+                    metrics.append(item)
+        if entry.get("status") != "ready" or not metrics:
+            failures.append(f"{name}: unavailable")
+            unavailable_sections.append(
+                (
+                    {
+                        "title": name,
+                        "state": "unavailable",
+                        "summary": "Unavailable",
+                        "meters": [],
+                    },
+                    (["Unavailable"], 0),
+                )
+            )
+            continue
+
+        metric = headline(provider, metrics)
+        percent = metric["percent"]
+        stale = bool(entry.get("stale") or report.get("stale"))
+        if stale:
+            any_stale = True
+        else:
+            any_fresh = True
+        rank = SEVERITY.get(str(metric.get("severity")), 0)
+        primary = report.get("primary") in (entry["id"], provider)
+        key = (not stale, percent == 100, rank, percent, primary)
+
+        seen = {}
+        tooltip_lines = []
+        panel_meters = []
+        section_state = "stale" if stale else "ready"
+        for m in metrics:
+            line, pmeter = reading(
+                m,
+                seen,
+                stale=stale,
+                warn_percent=warn_percent,
+                critical_percent=critical_percent,
+            )
+            tooltip_lines.append(line)
+            if len(panel_meters) < MAX_PANEL_METERS_PER_PROVIDER:
+                panel_meters.append(pmeter)
+            if not stale and STATE_RANK.get(pmeter["state"], 0) > STATE_RANK.get(section_state, 0):
+                section_state = pmeter["state"]
+            if not stale and pmeter["state"] in ("warning", "critical"):
+                alerts.append((pmeter["state"], m["percent"], name, pmeter["label"]))
+
+        base_summary_parts = []
+        if stale:
+            base_summary_parts.append("Stale reading")
+        elif section_state == "critical":
+            any_full = any(m["percent"] == 100 for m in metrics)
+            base_summary_parts.append("Limit reached" if any_full else "Critical usage")
+        elif section_state == "warning":
+            base_summary_parts.append("Near limit")
+
+        bar_state = "stale" if stale else section_state
+        bar_tag = "~" + tag if stale else tag
+        tooltip_header = f"{name} (stale)" if stale else name
+        details = "\n".join([tooltip_header, *tooltip_lines])
+        section = {
+            "title": name,
+            "state": section_state,
+            "summary": format_section_summary(base_summary_parts, len(panel_meters), len(metrics)),
+            "meters": panel_meters,
+        }
+        rows.append(
+            (
+                key,
+                {"text": bar_tag, "percent": percent, "class": bar_state},
+                details,
+                section,
+                (base_summary_parts, len(metrics)),
+            )
+        )
+
+    rows.sort(key=lambda row: row[0], reverse=True)
+    if rows:
+        data = dict(rows[0][1])
+        panel_state = "stale" if not any_fresh else "ready"
+        for alert_state, _, _, _ in alerts:
+            if STATE_RANK.get(alert_state, 0) > STATE_RANK.get(panel_state, 0):
+                panel_state = alert_state
+        if any_fresh and STATE_RANK.get(panel_state, 0) > STATE_RANK.get(data["class"], 0):
+            data["class"] = panel_state
+    else:
+        data = {"text": "AI?", "class": "unavailable"}
+        panel_state = "unavailable"
+
+    blocks = [row[2] for row in rows] + failures
+    tooltip = clamp_tooltip("\n\n".join(blocks) or "AI usage unavailable")
+    data["tooltip"] = tooltip
+
+    subtitle_parts = [f"Checked {checked_at}"]
+    if panel_state == "unavailable":
+        subtitle_parts.append("No usable provider reading")
+    elif any_stale and not any_fresh:
+        subtitle_parts.append("Stale reading")
+    elif any_stale:
+        subtitle_parts.append("Some readings stale")
+    if failures and rows:
+        subtitle_parts.append(f"{len(failures)} unavailable")
+
+    combined = [(row[3], row[4]) for row in rows] + unavailable_sections
+    combined = combined[:MAX_PANEL_SECTIONS]
+    sections = [item[0] for item in combined]
+    section_meta = [item[1] for item in combined]
+    data["panel"] = {
+        "title": "AI Usage",
+        "subtitle": clamp_utf8(" · ".join(subtitle_parts), MAX_PANEL_SUBTITLE_BYTES),
+        "state": panel_state,
+        "warning": format_warning_banner(alerts),
+        "sections": sections,
+    }
+    return fit_widget_bytes(data, section_meta)
+
+
+def timeout(*_):
+    raise TimeoutError
+
+
+def read_report():
+    with subprocess.Popen(
+        # Rusti cancels the stream itself on reload. Tie an in-flight CLI
+        # to this process too, even if the stream gets SIGKILL.
+        ["/usr/bin/setpriv", "--pdeathsig", "KILL", "--", "ai-usagebar", "usage", "--json"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as cli:
+        signal.alarm(30)
+        try:
+            raw = cli.stdout.read(MAX_BYTES + 1)
+            if len(raw) > MAX_BYTES or cli.wait() != 0:
+                return None
+        finally:
+            signal.alarm(0)
+            if cli.poll() is None:
+                cli.kill()
+    return json.loads(raw)
+
+
+def parse_threshold(raw):
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("threshold must be an integer between 0 and 100") from exc
+    if not 0 <= value <= 100:
+        raise argparse.ArgumentTypeError("threshold must be between 0 and 100")
+    return value
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="rusti-ai-usage",
+        description="Stream compact AI usage readings and dashboard details to Rusti.",
+    )
+    parser.add_argument(
+        "--warn",
+        type=parse_threshold,
+        default=DEFAULT_WARN_PERCENT,
+        help="Warning threshold percentage (1-100, or 0 to disable; default: 80).",
+    )
+    parser.add_argument(
+        "--critical",
+        type=parse_threshold,
+        default=DEFAULT_CRITICAL_PERCENT,
+        help="Critical threshold percentage (1-100, or 0 to disable; default: 95).",
+    )
+    parser.add_argument(
+        "--no-warnings",
+        action="store_true",
+        help="Disable optional quota warning banners and warning states.",
+    )
+    args = parser.parse_args(argv)
+    if args.no_warnings:
+        return 0, 0
+    return args.warn, args.critical
+
+
+def poll(warn_percent=DEFAULT_WARN_PERCENT, critical_percent=DEFAULT_CRITICAL_PERCENT):
+    try:
+        report = read_report()
+        if isinstance(report, dict) and isinstance(report.get("entries"), list):
+            return widget(report, warn_percent=warn_percent, critical_percent=critical_percent)
+    except (OSError, ValueError, RecursionError):
+        pass
+    return widget({"entries": []}, warn_percent=warn_percent, critical_percent=critical_percent)
+
+
+if __name__ == "__main__":
+    warn_pct, crit_pct = parse_args(sys.argv[1:])
+    signal.signal(signal.SIGALRM, timeout)
+    while True:
+        print(json.dumps(poll(warn_pct, crit_pct)), flush=True)
+        time.sleep(300)

@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=Umbriel (rusti)
+Type=Application
+Exec=rusti-session
+TryExec=rusti-session

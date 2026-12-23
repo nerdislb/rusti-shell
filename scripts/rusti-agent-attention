@@ -1,0 +1,12 @@
+#!/bin/sh
+# Optional prompt hook. Never forward hook input or return an approval decision.
+[ "${RUSTI_SESSION:-}" = 1 ] && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || exit 0
+[ "$#" = 1 ] || exit 0
+case "$1" in
+    claude) source_name='Claude Code' ;;
+    codex)  source_name='Codex' ;;
+    *) exit 0 ;;
+esac
+/usr/bin/timeout -k 1s 2s /usr/bin/notify-send -a 'Rusti Agents' -u normal -t 6000 \
+    "$source_name needs your input" 'Review the request in your terminal.' </dev/null >/dev/null 2>&1 || :
+exit 0

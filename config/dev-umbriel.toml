@@ -1,0 +1,84 @@
+# Isolated Umbriel 1.0 development configuration for rusti.
+# Leaves ~/.config/umbriel/config.toml and any live Noctalia session untouched.
+# Validate offline with: umbriel config validate -c config/dev-umbriel.toml
+
+[general]
+autostart = []
+xwayland = false
+show_cheatsheet = false
+
+[appearance]
+border_width = 2
+corner_radius = 8
+
+[appearance.blur]
+enabled = true
+radius = 8
+passes = 3
+optimized = true
+
+[appearance.shadow]
+enabled = true
+
+[colors]
+background = "#181c24ff"
+accent_primary = "#7aa2f7ff"
+
+[colors.border]
+focused = "#7aa2f7cc"
+unfocused = "#2b303b99"
+
+[layout]
+mode = "scrolling"
+gap = 8
+
+[[layer_rule]]
+match.namespace = "^rusti-bar$"
+blur = true
+blur_optimized = true
+blur_ignore_alpha = 0.0
+
+[[layer_rule]]
+match.namespace = "^rusti-(popup|osd|notification|launcher)$"
+blur = true
+blur_optimized = false
+blur_ignore_alpha = 0.0
+
+[[layer_rule]]
+match.namespace = "^rusti-popup-backdrop$"
+blur = false
+
+# Nested-safe chords with zero overlap against host ~/.config/umbriel/config.toml.
+# Full Mod+... bindings belong in the standalone M4 session config.
+[keybinds]
+"Alt+Shift+Space" = { action = "spawn rustictl toggle launcher --mode apps", repeat = false }
+"Alt+Shift+F" = { action = "spawn rustictl toggle launcher --mode windows", repeat = false }
+"Alt+Shift+V" = { action = "spawn rustictl toggle launcher --mode clipboard", repeat = false }
+"Alt+Shift+W" = { action = "spawn rustictl toggle launcher --mode wallpaper", repeat = false }
+"Alt+Shift+D" = { action = "spawn rustictl toggle dnd", repeat = false }
+"Alt+Shift+A" = { action = "spawn rustictl notification invoke-latest", repeat = false }
+"Alt+Shift+X" = { action = "spawn rustictl notification dismiss-latest", repeat = false }
+"Alt+Shift+B" = { action = "spawn rustictl toggle bar", repeat = false }
+"Alt+Shift+O" = { action = "spawn rustictl toggle control-center", repeat = false }
+"Alt+Shift+I" = { action = "spawn rustictl toggle caffeine", repeat = false }
+"Alt+Shift+L" = { action = "spawn rustictl toggle lid-awake", repeat = false }
+"Alt+Shift+Up" = { action = "spawn rustictl osd volume-up", repeat = true }
+"Alt+Shift+Down" = { action = "spawn rustictl osd volume-down", repeat = true }
+"Alt+Shift+M" = { action = "spawn rustictl osd volume-mute", repeat = false }
+"Alt+Shift+R" = { action = "spawn rustictl reload", repeat = false }
+"Alt+Shift+Return" = { action = "spawn foot", repeat = false }
+"Alt+Shift+Q" = { action = "window-close", repeat = false }
+"Alt+Shift+Escape" = { action = "session-quit skip-confirmation", repeat = false }
+
+"Alt+Shift+Left" = { action = "window-focus-left", repeat = false }
+"Alt+Shift+Right" = { action = "window-focus-right", repeat = false }
+"Alt+Shift+K" = { action = "window-focus-up", repeat = false }
+"Alt+Shift+J" = { action = "window-focus-down", repeat = false }
+
+"Alt+Shift+N" = { action = "workspace-next", repeat = false }
+"Alt+Shift+P" = { action = "workspace-previous", repeat = false }
+"Alt+Shift+1" = { action = "workspace-switch 1", repeat = false }
+"Alt+Shift+2" = { action = "workspace-switch 2", repeat = false }
+"Alt+Shift+3" = { action = "workspace-switch 3", repeat = false }
+"Alt+Shift+4" = { action = "workspace-switch 4", repeat = false }
+"Alt+Shift+5" = { action = "workspace-switch 5", repeat = false }

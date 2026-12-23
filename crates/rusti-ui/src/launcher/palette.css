@@ -1,0 +1,37 @@
+/* Palette B: the window stays transparent around the rounded panel. */
+.rusti-launcher { background: transparent; box-shadow: none; }
+.rusti-launcher .palette {
+    background: alpha(@rusti_surface, 0.92);
+    border: 1px solid @rusti_border;
+    border-radius: 12px;
+    color: @rusti_fg;
+    font-size: 14px;
+}
+.rusti-launcher button, .rusti-launcher entry {
+    padding: 0; min-height: 0; min-width: 0; margin: 0;
+    background: transparent; color: @rusti_fg; border: 0;
+    outline: none; box-shadow: none; text-shadow: none;
+}
+.rusti-launcher .search-line {
+    min-height: 58px; padding: 0 20px; border-bottom: 1px solid @rusti_border;
+}
+.rusti-launcher entry { font-size: 18px; caret-color: @rusti_accent; }
+.rusti-launcher .keycap {
+    border: 1px solid @rusti_border; color: @rusti_fg;
+    font-size: 12px; padding: 2px 6px; border-radius: 4px;
+}
+.rusti-launcher .sources { padding: 8px 10px 7px; }
+.rusti-launcher .source { min-height: 31px; font-size: 13px; color: mix(@rusti_muted, @rusti_fg, 0.26); padding: 0 3px; border-radius: 8px; }
+.rusti-launcher .hits { padding: 0 9px 10px; }
+.rusti-launcher .result { min-height: 48px; padding: 0 12px; border-radius: 8px; }
+.rusti-launcher button:hover { background: @rusti_surface_hover; color: @rusti_fg; }
+.rusti-launcher button.chosen { background: alpha(@rusti_accent, 0.19); }
+.rusti-launcher .result.chosen { box-shadow: inset 0 0 0 1px alpha(@rusti_accent, 0.20); }
+.rusti-launcher .source.chosen, .rusti-launcher .accent { color: @rusti_accent; }
+.rusti-launcher .secondary { color: mix(@rusti_muted, @rusti_fg, 0.26); font-size: 13px; }
+.rusti-launcher .preview { border-radius: 8px; background: @rusti_surface_hover; padding: 12px; }
+.rusti-launcher .preview-text { font-size: 14px; }
+.rusti-launcher .footer {
+    border-top: 1px solid @rusti_border; padding: 0 15px; min-height: 40px; font-size: 13px;
+}
+.rusti-launcher .footer .secondary { font-size: 12px; }

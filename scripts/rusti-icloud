@@ -1,0 +1,500 @@
+#!/usr/bin/python3 -I
+"""Read selected iCloud calendars. Never modify a server collection."""
+
+
+import argparse
+import base64
+from datetime import datetime, timedelta, UTC
+import fcntl
+import getpass
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import signal
+import ssl
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+from urllib.parse import urljoin, urlsplit
+import warnings
+from zoneinfo import ZoneInfo
+
+from defusedxml.ElementTree import fromstring
+import gi
+gi.require_version("ICalGLib", "4.0")
+from gi.repository import ICalGLib as I
+
+
+def clean(text):
+    return " ".join("".join(" " if unicodedata.category(c).startswith("C") else c
+                            for c in text).split())[:160]
+
+
+def instant(value, prop, fallback=None):
+    dt = datetime(*value.get_date(), *value.get_time())
+    if value.is_date():
+        return dt.date().isoformat()
+    name = prop.get_parameter_as_string("TZID") if prop else fallback
+    if value.is_utc():
+        dt = dt.replace(tzinfo=UTC)
+    elif name:
+        dt = dt.replace(tzinfo=ZoneInfo(name.removeprefix("/")))
+    return int(dt.timestamp())
+
+
+class UnexpandedSeries(ValueError):
+    pass
+
+
+def event_blocks(data):
+    """Recover only the fields Rusti uses; never guess times or recurrence rules."""
+    # XML normalizes CRLF to LF. Unfold before checking component boundaries.
+    lines = re.sub(r"\r?\n[ \t]", "", data).replace("\r\n", "\n").split("\n")
+    stack = []
+    block = []
+    invalid = False
+    found = False
+    closed = False
+    for line in lines:
+        if "\r" in line:
+            raise ValueError
+        if not line:
+            continue
+        key, sep, value = line.partition(":")
+        if key.upper() in ("BEGIN", "END"):
+            kind = value.upper()
+            if not sep or not kind or closed:
+                raise ValueError
+            if key.upper() == "BEGIN":
+                if (kind == "VCALENDAR") != (not stack) or len(stack) >= 8:
+                    raise ValueError
+                if kind == "VEVENT" and stack != ["VCALENDAR"]:
+                    raise ValueError
+                stack.append(kind)
+            else:
+                if not stack or stack.pop() != kind:
+                    raise ValueError
+                if kind == "VEVENT":
+                    found = True
+                    yield None if invalid else "\r\n".join(["BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT",
+                                        *block, "END:VEVENT", "END:VCALENDAR", ""])
+                    block = []
+                    invalid = False
+                closed = not stack
+        elif not stack:
+            raise ValueError
+        elif stack == ["VCALENDAR", "VEVENT"]:
+            name = key.partition(";")[0].upper()
+            if not re.fullmatch(r"[A-Z0-9-]+", name):
+                raise ValueError
+            if name in {"DTSTART", "DTEND", "DURATION", "STATUS", "RRULE", "RDATE", "EXDATE",
+                        "EXRULE", "RECURRENCE-ID", "SUMMARY"}:
+                if name == "SUMMARY" and sep and not value:
+                    continue
+                if not sep or not value:
+                    invalid = True
+                    continue
+                block.append(line)
+    if not closed or not found:
+        raise ValueError
+
+
+def events(data, *, tolerant=False):
+    if not data or len(data) > 1024 * 1024 or "\x00" in data:
+        raise ValueError
+    for block in event_blocks(data):
+        try:
+            if block is None:
+                raise ValueError
+            yield from parse_event(block)
+        except UnexpandedSeries:
+            raise
+        except (ValueError, TypeError, OverflowError):
+            if not tolerant:
+                raise
+            yield None
+
+
+def parse_event(data):
+    cal = I.Component.new_from_string(data)
+    if not cal or cal.isa() != I.ComponentKind.VCALENDAR_COMPONENT or cal.count_errors():
+        raise ValueError
+    kind = I.ComponentKind.VEVENT_COMPONENT
+    event = cal.get_first_component(kind)
+    if not event:
+        raise ValueError
+    fields = I.PropertyKind
+    if (event.count_properties(fields.DTSTART_PROPERTY) > 1
+            or event.count_properties(fields.STATUS_PROPERTY) > 1
+            or event.count_properties(fields.DTEND_PROPERTY) + event.count_properties(fields.DURATION_PROPERTY) > 1):
+        raise ValueError
+    if event.get_status() != I.PropertyStatus.CANCELLED:
+        if any(event.get_first_property(p) for p in (I.PropertyKind.RRULE_PROPERTY,
+                                                     I.PropertyKind.RDATE_PROPERTY)):
+            raise UnexpandedSeries
+        start = event.get_first_property(I.PropertyKind.DTSTART_PROPERTY)
+        if not start:
+            raise ValueError
+        end = event.get_first_property(I.PropertyKind.DTEND_PROPERTY)
+        a = instant(event.get_dtstart(), start)
+        if isinstance(a, str) and not end and not event.get_first_property(I.PropertyKind.DURATION_PROPERTY):
+            b = (datetime.fromisoformat(a).date() + timedelta(days=1)).isoformat()
+        else:
+            b = instant(event.get_dtend(), end, start.get_parameter_as_string("TZID"))
+        if type(a) is not type(b) or b < a or isinstance(a, str) and a == b:
+            raise ValueError
+        yield [a, b, clean(event.get_summary() or "") or "Busy"]
+
+
+ROOT = "https://caldav.icloud.com/"
+NS = {"d": "DAV:", "c": "urn:ietf:params:xml:ns:caldav"}
+XMLNS = 'xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"'
+MAX_EVENTS = 3000
+MAX_BYTES = 4 * 1024 * 1024
+
+
+def trusted(url):
+    if not url or len(url) > 4096 or not url.isascii() or any(ord(x) <= 32 or ord(x) == 127 for x in url):
+        raise ValueError
+    parts = urlsplit(url)
+    if (parts.scheme != "https" or parts.fragment or parts.query or "\\" in url
+            or not re.fullmatch(r"(?:p[0-9]+-)?caldav\.icloud\.com(:443)?", parts.netloc)):
+        raise ValueError
+    return url
+
+
+def link(url, href):
+    if not href or not href.strip():
+        raise ValueError
+    return trusted(urljoin(url, href.strip()))
+
+
+def properties(xml):
+    root = fromstring(xml, forbid_dtd=True)
+    if root.tag != "{DAV:}multistatus":
+        raise ValueError
+    for row in root.findall("d:response", NS):
+        fields = {}
+        for group in row.findall("d:propstat", NS):
+            status = group.findtext("d:status", "", NS).split()
+            if len(status) < 2 or status[1] not in ("200", "404"):
+                raise ValueError
+            if status[1] == "200":
+                fields.update({p.tag: p for p in group.findall("d:prop/*", NS)})
+        if not fields:
+            raise ValueError
+        yield row.findtext("d:href", None, NS), fields
+
+
+class PartialReport(Exception):
+    def __init__(self, rows, skipped):
+        super().__init__("incomplete event data")
+        self.rows = rows
+        self.skipped = skipped
+
+
+class Client:
+    def __init__(self, account, code):
+        self.auth = "Basic " + base64.b64encode(f"{account}:{code}".encode()).decode()
+
+    def exchange(self, url, method, depth, body):
+        if method not in ("PROPFIND", "REPORT"):
+            raise ValueError
+        headers = {"Authorization": self.auth, "Depth": str(depth),
+                   "Content-Type": "application/xml; charset=utf-8", "User-Agent": "Rusti/1"}
+        for _ in range(4):
+            parts = urlsplit(trusted(url))
+            conn = http.client.HTTPSConnection(parts.hostname, timeout=10, context=ssl.create_default_context())
+            try:
+                conn.request(method, parts.path or "/", body.encode(), headers)
+                res = conn.getresponse()
+                if res.status in (301, 302, 307, 308):
+                    url = link(url, res.getheader("Location"))
+                    continue
+                if res.status == 401:
+                    raise SystemExit("iCloud rejected the login. Check your Apple Account and app-specific password.")
+                if res.status != 207:
+                    raise SystemExit(f"{method}: HTTP {res.status}")
+                xml = res.read(MAX_BYTES + 1)
+                if not xml or len(xml) > MAX_BYTES:
+                    raise SystemExit(f"{method}: empty response or over 4 MiB")
+                return url, xml
+            finally:
+                conn.close()
+        raise ValueError
+
+    def find(self, url, depth, fields):
+        return self.exchange(url, "PROPFIND", depth,
+                             f'<d:propfind {XMLNS}><d:prop>{fields}</d:prop></d:propfind>')
+
+    def calendars(self):
+        url = ROOT
+        for name in ("d:current-user-principal", "c:calendar-home-set"):
+            url, xml = self.find(url, 0, f"<{name}/>")
+            (_, props), = properties(xml)
+            item = props["{" + NS[name[0]] + "}" + name[2:]]
+            url = link(url, item.findtext("d:href", None, NS))
+        url, xml = self.find(url, 1, "<d:resourcetype/><d:displayname/><c:supported-calendar-component-set/>")
+        result = []
+        for href, props in properties(xml):
+            if props["{DAV:}resourcetype"].find("c:calendar", NS) is None:
+                continue
+            kinds = props.get("{urn:ietf:params:xml:ns:caldav}supported-calendar-component-set")
+            if kinds is not None and not any(k.get("name") == "VEVENT" for k in kinds):
+                continue
+            name = props.get("{DAV:}displayname")
+            label = clean(name.text or "") if name is not None else ""
+            result.append((label or "Calendar", link(url, href)))
+        return result
+
+    def agenda(self, url):
+        now = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        start = (now - timedelta(days=31)).strftime("%Y%m%dT%H%M%SZ")
+        end = (now + timedelta(days=93)).strftime("%Y%m%dT%H%M%SZ")
+        window = f'start="{start}" end="{end}"'
+        body = f'''<c:calendar-query {XMLNS}>
+          <d:prop><c:calendar-data><c:expand {window}/></c:calendar-data></d:prop>
+          <c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT">
+          <c:time-range {window}/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>'''
+        _, xml = self.exchange(url, "REPORT", 1, body)
+        result = []
+        skipped = 0
+        for _, fields in properties(xml):
+            data = fields.get("{urn:ietf:params:xml:ns:caldav}calendar-data")
+            if data is None:
+                raise ValueError
+            # A structurally corrupt resource must not contribute partial rows.
+            before = len(result)
+            previous = skipped
+            try:
+                for event in events(data.text, tolerant=True):
+                    if len(result) + skipped >= MAX_EVENTS:
+                        raise SystemExit("REPORT: over 3000 events")
+                    if event is None:
+                        skipped += 1
+                    else:
+                        result.append(event)
+            except TimeoutError:
+                raise
+            except UnexpandedSeries:
+                raise SystemExit("REPORT: unexpanded recurring event") from None
+            except KeyError:
+                raise SystemExit("REPORT: unknown time zone") from None
+            except ValueError:
+                del result[before:]
+                skipped = previous + 1
+            except Exception:
+                raise SystemExit("REPORT: invalid event data") from None
+        if skipped:
+            if not result:
+                raise SystemExit("REPORT: invalid event data")
+            raise PartialReport(result, skipped)
+        return result
+
+
+ATTRS = ["application", "rusti", "purpose", "icloud-calendar-v1"]
+
+
+MAX_CALENDARS = 32
+
+
+def keyring(action, value=None):
+    args = ["/usr/bin/secret-tool", action]
+    if action == "store":
+        args.append("--label=Rusti iCloud Calendar")
+    try:
+        return subprocess.run(args + ATTRS, input=value or b"", capture_output=True,
+                              check=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise SystemExit(f"Keyring {action} failed. Unlock the keyring or run setup.") from None
+
+
+def saved():
+    account, code, items = json.loads(keyring("lookup"))
+    if isinstance(items, str):  # First release linked a single URL.
+        items = [["iCloud", items]]
+    if not isinstance(items, list) or not 1 <= len(items) <= MAX_CALENDARS:
+        raise SystemExit("Invalid calendar selection in keyring. Run setup.")
+    return account, code, [[clean(name), trusted(url)] for name, url in items]
+
+
+def collect(client, items, numbers, *, interactive=False):
+    result = []
+    issues = []
+    count = 0
+    signal.alarm(120)
+    try:
+        for number in numbers:
+            name, url = items[number - 1]
+            try:
+                rows = client.agenda(trusted(url))
+            except PartialReport as partial:
+                rows = partial.rows
+                name = ("⚠ " + name)[:160]
+                issues.append(f"Calendar {number}: {partial.skipped} unreadable item(s), {len(rows)} usable")
+            except SystemExit as error:
+                raise SystemExit(f"Calendar {number}: {error}") from None
+            except TimeoutError:
+                raise SystemExit(f"Calendar {number}: REPORT timeout") from None
+            except (OSError, http.client.HTTPException):
+                raise SystemExit(f"Calendar {number}: REPORT connection failed") from None
+            except Exception:
+                raise SystemExit(f"Calendar {number}: invalid CalDAV REPORT response") from None
+            count += len(rows)
+            if count > MAX_EVENTS:
+                raise SystemExit("Over 3000 events. Select fewer calendars.")
+            result.append([name, rows])
+    finally:
+        signal.alarm(0)
+    if issues:
+        warning = "; ".join(issues)
+        if not interactive:
+            raise SystemExit(warning + ". Not saved. Run select to review.")
+        answer = input(warning + ". Save incomplete snapshot instead of the previous one? [y/N] ")
+        if answer.strip().lower() not in {"y", "yes", "j", "ja"}:
+            raise SystemExit("Incomplete import declined")
+        print("Warning: unreadable items omitted from this local view. Nothing changed in iCloud.")
+    return result
+
+
+def choose(account, code, previous=()):
+    client = Client(account, code)
+    signal.alarm(60)
+    try:
+        choices = client.calendars()
+    except Exception:
+        raise SystemExit("Calendar discovery failed (PROPFIND).") from None
+    finally:
+        signal.alarm(0)
+    if not choices:
+        raise SystemExit("No event calendars found.")
+    selected = {url for _, url in previous}
+    for number, (label, url) in enumerate(choices, 1):
+        mark = "x" if url in selected else " "
+        print(f"[{mark}] {number}. {label}")
+    while True:
+        raw = input("Calendars to keep (e.g. 1,3,5 or all; blank cancels): ").strip().lower()
+        if not raw:
+            raise SystemExit("Cancelled. No changes.")
+        try:
+            numbers = (list(range(1, len(choices) + 1)) if raw == "all" else
+                       sorted({int(part) for part in raw.split(",")}))
+        except ValueError:
+            print("Invalid selection.")
+            continue
+        if not 1 <= len(numbers) <= MAX_CALENDARS or numbers[0] < 1 or numbers[-1] > len(choices):
+            print("Choose 1 to 32 calendars from the list.")
+            continue
+        try:
+            rows = collect(client, choices, numbers, interactive=True)
+            break
+        except SystemExit as error:
+            print(f"{error}. Retry or leave that calendar out. Nothing saved yet.")
+    links = [list(choices[n - 1]) for n in numbers]
+    record = [account, code, links]
+    if len(json.dumps([int(time.time()), rows], ensure_ascii=False).encode()) > MAX_BYTES:
+        raise SystemExit("Snapshot over 4 MiB. Select fewer calendars.")
+    keyring("store", json.dumps(record).encode())
+    if json.loads(keyring("lookup")) != record:
+        raise SystemExit("Keyring verification failed.")
+    return rows
+
+
+def interactive():
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise SystemExit("Run this command in a local terminal.")
+    print("Calendar names, dates and titles are cached locally. No uploads.")
+
+
+def setup():
+    interactive()
+    account = input("Apple Account email: ").strip()
+    if not re.fullmatch(r"[^@:\s]+@[^@:\s]+", account):
+        raise SystemExit("Invalid email address.")
+    warnings.simplefilter("error", getpass.GetPassWarning)
+    code = getpass.getpass("App-specific password (not your Apple password): ").strip()
+    if not re.fullmatch(r"[a-zA-Z]{4}(?:-[a-zA-Z]{4}){3}", code):
+        raise SystemExit("Use the app-specific password including its hyphens.")
+    return choose(account, code)
+
+
+def select():
+    interactive()
+    return choose(*saved())
+
+
+def sync():
+    account, code, items = saved()
+    return collect(Client(account, code), items, range(1, len(items) + 1))
+
+
+def refresh(folder, fetch):
+    folder.mkdir(mode=0o700, exist_ok=True)
+    fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        meta = os.fstat(fd)
+        if meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o700:
+            raise PermissionError
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            rows = fetch()
+        finally:
+            signal.alarm(0)
+        raw = json.dumps([int(time.time()), rows], ensure_ascii=False).encode()
+        if len(raw) > MAX_BYTES:
+            raise ValueError
+        with tempfile.NamedTemporaryFile(dir=f"/proc/self/fd/{fd}", delete=False) as tmp:
+            try:
+                tmp.write(raw)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                os.replace(Path(tmp.name).name, "agenda.json", src_dir_fd=fd, dst_dir_fd=fd)
+                os.fsync(fd)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+    finally:
+        os.close(fd)
+
+
+def deadline(*_):
+    raise TimeoutError
+
+
+def main():
+    signal.signal(signal.SIGALRM, deadline)
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = {"setup": setup, "select": select, "sync": sync}
+    parser.add_argument("action", choices=actions.keys())
+    args = parser.parse_args()
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    os.umask(0o077)
+    base = Path(os.environ.get("XDG_STATE_HOME", ""))
+    if not base.is_absolute():
+        base = Path.home() / ".local/state"
+    parent = base.resolve() / "rusti"
+    parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    info = parent.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise PermissionError
+    refresh(parent / "icloud", actions[args.action])
+    print("Calendar refreshed. Reopen the Rusti calendar.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        sys.exit("Cancelled.")
+    except BlockingIOError:
+        sys.exit("Another calendar refresh is in progress.")
+    except OSError:
+        sys.exit("Local calendar storage failed. Check permissions and disk space.")
+    except Exception:
+        # Never pass request URLs, private event fields or credentials to a journal.
+        sys.exit("Invalid local calendar data. Run setup again.")

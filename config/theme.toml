@@ -1,0 +1,15 @@
+# rusti calm dark theme tokens
+# Generated into GTK4 @define-color rusti_* variables at startup and on live reload.
+
+bg = "#111318"
+surface = "#1a1d24"
+surface_hover = "#252a34"
+fg = "#e6e8ee"
+muted = "#8b92a1"
+accent = "#7aa2f7"
+warning = "#e0af68"
+error = "#f7768e"
+border = "#2b303b"
+radius = 10
+font_clock = "EB Garamond"
+font_ui = "Adwaita Sans"

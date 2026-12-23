@@ -1,0 +1,34 @@
+[package]
+name = "rusti-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "GTK4 layer-shell UI and rustid daemon for rusti"
+
+[[bin]]
+name = "rustid"
+path = "src/main.rs"
+
+[dependencies]
+rusti-core = { path = "../rusti-core" }
+rusti-services = { path = "../rusti-services" }
+rusti-umbriel = { path = "../rusti-umbriel" }
+gtk4.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+gtk4-layer-shell.workspace = true
+tokio = { workspace = true, features = ["process"] }
+serde_json.workspace = true
+tempfile.workspace = true
+toml.workspace = true
+toml_edit = "0.25"
+rustix = { version = "1", features = ["fs", "process"] }
+async-channel.workspace = true
+notify.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chrono.workspace = true
+
+[lints]
+workspace = true

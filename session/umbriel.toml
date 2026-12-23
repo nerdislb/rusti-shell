@@ -1,0 +1,163 @@
+# Standalone login only. Never include a live desktop's configuration here.
+[include.optional]
+files = ["umbriel-colors.toml"]
+
+[general]
+show_cheatsheet = false
+autostart = [
+    "rustid",
+    "swayidle -w timeout 600 'rusti-session-action idle-lock' before-sleep 'swaylock -f' lock 'swaylock -f'",
+    "awww-daemon",
+    "polkit-gnome-authentication-agent-1",
+    "wl-paste --type text --watch cliphist store",
+    "wl-paste --type image --watch cliphist store",
+]
+
+[events]
+lid_close = "rusti-session-action lid-close"
+lid_open = "rusti-session-action lid-open"
+
+[input.keyboard]
+layout = "de"
+numlock_toggle = true
+
+[layout]
+mode = "scrolling"
+gap = 8
+
+[appearance]
+border_width = 2
+corner_radius = 8
+
+[appearance.blur]
+enabled = true
+radius = 8
+passes = 3
+optimized = true
+
+[[layer_rule]]
+match.namespace = "^rusti-bar$"
+blur = true
+blur_optimized = true
+
+[[layer_rule]]
+match.namespace = "^rusti-(popup|launcher|osd|notification)$"
+blur = true
+blur_optimized = false
+
+[[layer_rule]]
+match.namespace = "^rusti-popup-backdrop$"
+blur = false
+
+[keybinds]
+"Mod+Space" = { action = "spawn rustictl toggle launcher --mode apps", repeat = false }
+"Alt+Space" = { action = "spawn rustictl toggle launcher --mode apps", repeat = false }
+"Alt+Tab" = { action = "spawn rustictl toggle launcher --mode windows", repeat = false }
+"Mod+Ctrl+V" = { action = "spawn rustictl toggle launcher --mode clipboard", repeat = false }
+"Mod+Ctrl+W" = { action = "spawn rustictl toggle launcher --mode wallpaper", repeat = false }
+"Mod+Ctrl+Space" = { action = "spawn rustictl toggle launcher --mode wallpaper", repeat = false }
+"Mod+Shift+Space" = { action = "spawn rustictl toggle bar", repeat = false }
+"Mod+Shift+Ctrl+Space" = { action = "spawn rusti-session-action edit", repeat = false }
+"Mod+Ctrl+O" = { action = "spawn rustictl toggle control-center", repeat = false }
+"Mod+Ctrl+I" = { action = "spawn rustictl toggle caffeine", repeat = false }
+"Mod+Ctrl+Shift+L" = { action = "spawn rustictl toggle lid-awake", repeat = false }
+"Mod+Alt+Space" = { action = "spawn rustictl toggle launcher --mode apps", repeat = false }
+"Mod+Escape" = { action = "spawn rustictl toggle control-center", repeat = false }
+"XF86PowerOff" = { action = "spawn rustictl toggle control-center", repeat = false }
+"Mod+Ctrl+Alt+comma" = { action = "spawn rustictl toggle dnd", repeat = false }
+"Mod+comma" = { action = "spawn rustictl notification invoke-latest", repeat = false }
+"Mod+Shift+comma" = { action = "spawn rustictl notification dismiss-latest", repeat = false }
+
+"XF86AudioRaiseVolume" = { action = "spawn rustictl osd volume-up", repeat = true }
+"XF86AudioLowerVolume" = { action = "spawn rustictl osd volume-down", repeat = true }
+"XF86AudioMute" = { action = "spawn rustictl osd volume-mute", repeat = false }
+"XF86AudioMicMute" = { action = "spawn rustictl osd mic-mute", repeat = false }
+"XF86MonBrightnessUp" = { action = "spawn rustictl osd brightness-up", repeat = true }
+"XF86MonBrightnessDown" = { action = "spawn rustictl osd brightness-down", repeat = true }
+"Mod+Ctrl+L" = { action = "spawn swaylock -f", repeat = false }
+"Mod+L" = { action = "workspace-set-layout toggle dwindle scrolling", repeat = false }
+"Print" = { action = "spawn rusti-session-action region", repeat = false }
+"Mod+Ctrl+Alt+C" = { action = "spawn rusti-session-action region", repeat = false }
+"Shift+Print" = { action = "spawn rusti-session-action screenshot", repeat = false }
+# Press either key again to stop and save the recording.
+"Mod+Print" = { action = "spawn rustictl capture record-region", repeat = false }
+"Mod+Shift+Print" = { action = "spawn rustictl capture record-screen", repeat = false }
+
+"Mod+Return" = { action = "spawn foot", repeat = false }
+"Mod+Q" = { action = "window-close", repeat = false }
+"Mod+Ctrl+Alt+Escape" = { action = "session-quit", repeat = false }
+"Mod+Left" = { action = "window-focus-left", repeat = false }
+"Mod+Right" = { action = "window-focus-right", repeat = false }
+"Mod+Up" = { action = "window-focus-up", repeat = false }
+"Mod+Down" = { action = "window-focus-down", repeat = false }
+"Mod+1" = { action = "workspace-switch 1", repeat = false }
+"Mod+2" = { action = "workspace-switch 2", repeat = false }
+"Mod+3" = { action = "workspace-switch 3", repeat = false }
+"Mod+4" = { action = "workspace-switch 4", repeat = false }
+"Mod+5" = { action = "workspace-switch 5", repeat = false }
+
+# Native workspace, window and output controls.
+"Mod+Shift+Escape" = { action = "shortcuts-inhibit-toggle", repeat = false, allow_when_inhibited = true }
+"Mod+Shift+Left" = { action = "window-swap-left", repeat = false }
+"Mod+Shift+Right" = { action = "window-swap-right", repeat = false }
+"Mod+Shift+Up" = { action = "window-swap-up", repeat = false }
+"Mod+Shift+Down" = { action = "window-swap-down", repeat = false }
+"Alt+Shift+Tab" = { action = "window-focus-previous", repeat = false }
+"Ctrl+Alt+Tab" = { action = "output-focus-next", repeat = false }
+"Ctrl+Alt+Shift+Tab" = { action = "output-focus-previous", repeat = false }
+"Mod+T" = { action = "window-toggle-floating", repeat = false }
+"Mod+P" = { action = "window-toggle-pinned", repeat = false }
+"Mod+F" = { action = "window-toggle-fullscreen", repeat = false }
+"Mod+Alt+F" = { action = "window-toggle-maximize-to-edges", repeat = false }
+"Mod+Ctrl+F" = { action = "window-toggle-maximize", repeat = false }
+"Mod+M" = { action = "window-minimize", repeat = false }
+"Mod+J" = { action = "layout-toggle-split", repeat = false }
+"Mod+Alt+L" = { action = "workspace-set-layout toggle dwindle stacking scrolling", repeat = false }
+"Mod+R" = { action = "window-cycle-primary-extent", repeat = false }
+"Mod+Shift+R" = { action = "window-cycle-primary-extent-back", repeat = false }
+"Mod+O" = { action = "overview-toggle", repeat = false }
+"Mod+ssharp" = { action = "window-modify-width-right -0.05", repeat = false }
+"Mod+dead_acute" = { action = "window-modify-width-right 0.05", repeat = false }
+"Mod+Shift+ssharp" = { action = "window-modify-height-down -0.05", repeat = false }
+"Mod+Shift+dead_acute" = { action = "window-modify-height-down 0.05", repeat = false }
+"Mod+Alt+ssharp" = { action = "window-modify-width-right -0.015", repeat = false }
+"Mod+Alt+dead_acute" = { action = "window-modify-width-right 0.015", repeat = false }
+"Mod+Ctrl+ssharp" = { action = "window-modify-width-right -0.15", repeat = false }
+"Mod+Ctrl+dead_acute" = { action = "window-modify-width-right 0.15", repeat = false }
+"Mod+G" = { action = "column-toggle-tabbed", repeat = false }
+"Mod+Alt+Tab" = { action = "column-focus-tab-next", repeat = false }
+"Mod+Alt+Shift+Tab" = { action = "column-focus-tab-previous", repeat = false }
+"Mod+Ctrl+Left" = { action = "column-focus-tab-previous", repeat = false }
+"Mod+Ctrl+Right" = { action = "column-focus-tab-next", repeat = false }
+"Mod+Tab" = { action = "workspace-next", repeat = false }
+"Mod+Shift+Tab" = { action = "workspace-previous", repeat = false }
+"Mod+Ctrl+Tab" = { action = "workspace-focus-last", repeat = false }
+"Mod+WheelDown" = { action = "workspace-next", repeat = false }
+"Mod+WheelUp" = { action = "workspace-previous", repeat = false }
+"Mod+6" = { action = "workspace-switch 6", repeat = false }
+"Mod+7" = { action = "workspace-switch 7", repeat = false }
+"Mod+8" = { action = "workspace-switch 8", repeat = false }
+"Mod+9" = { action = "workspace-switch 9", repeat = false }
+"Mod+0" = { action = "workspace-switch 10", repeat = false }
+"Mod+Shift+1" = { action = "window-move-to-workspace 1", repeat = false }
+"Mod+Shift+2" = { action = "window-move-to-workspace 2", repeat = false }
+"Mod+Shift+3" = { action = "window-move-to-workspace 3", repeat = false }
+"Mod+Shift+4" = { action = "window-move-to-workspace 4", repeat = false }
+"Mod+Shift+5" = { action = "window-move-to-workspace 5", repeat = false }
+"Mod+Shift+6" = { action = "window-move-to-workspace 6", repeat = false }
+"Mod+Shift+7" = { action = "window-move-to-workspace 7", repeat = false }
+"Mod+Shift+8" = { action = "window-move-to-workspace 8", repeat = false }
+"Mod+Shift+9" = { action = "window-move-to-workspace 9", repeat = false }
+"Mod+Shift+0" = { action = "window-move-to-workspace 10", repeat = false }
+"Mod+Shift+Alt+1" = { action = "window-move-to-workspace-silent 1", repeat = false }
+"Mod+Shift+Alt+2" = { action = "window-move-to-workspace-silent 2", repeat = false }
+"Mod+Shift+Alt+3" = { action = "window-move-to-workspace-silent 3", repeat = false }
+"Mod+Shift+Alt+4" = { action = "window-move-to-workspace-silent 4", repeat = false }
+"Mod+Shift+Alt+5" = { action = "window-move-to-workspace-silent 5", repeat = false }
+"Mod+Shift+Alt+Left" = { action = "workspace-move-to-output-left", repeat = false }
+"Mod+Shift+Alt+Right" = { action = "workspace-move-to-output-right", repeat = false }
+"Mod+Shift+Ctrl+Left" = { action = "window-move-to-output-left", repeat = false }
+"Mod+Shift+Ctrl+Right" = { action = "window-move-to-output-right", repeat = false }
+"Mod+S" = { action = "scratchpad-toggle", repeat = false }
+"Mod+Alt+S" = { action = "window-move-to-scratchpad", repeat = false }
+"Mod+Ctrl+Alt+S" = { action = "window-restore-from-scratchpad", repeat = false }

@@ -1,0 +1,59 @@
+#!/bin/bash
+set -euo pipefail
+[[ ${RUSTI_SESSION:-} == 1 && -n ${WAYLAND_DISPLAY:-} && $# == 1 ]] || exit 1
+
+active() {
+    timeout -k 1s 1s rustictl status --json |
+        jq -se --arg key "$1" 'length == 1 and .[0][$key] == true' >/dev/null
+}
+
+case $1 in
+    idle-lock)
+        # Never route before-sleep or manual locks through this exception.
+        active caffeine_active && exit 0
+        exec swaylock -f
+        ;;
+    lid-close|lid-open)
+        # A slow status reply must not send DPMS off after a later open.
+        exec 9>>"${XDG_RUNTIME_DIR:?}/rusti-lid.lock"
+        flock -w 5 9
+        if [[ $1 == lid-close ]]; then
+            active lid_awake_active 9>&- || exit 0
+            power=dpms-off
+        else
+            # Restore even if rustid or the inhibitor went away while closed.
+            power=dpms-on
+        fi
+        timeout -k 1s 1s umbriel msg "$power" eDP-1 9>&-
+        ;;
+    edit)
+        exec foot -e nano "${RUSTI_CONFIG_DIR:?}/config.toml"
+        ;;
+    screenshot|region)
+        # The shell adds a card with Save and Edit. Without it, copy to the clipboard here.
+        if timeout -k 1s 1s rustictl status --json >/dev/null 2>&1; then
+            mode=screen
+            [[ $1 == region ]] && mode=region
+            reply=$(timeout -k 1s 6s rustictl capture "$mode" 2>&1) && exit 0
+            # A rustid from before an update does not know the request. After any other
+            # error, such as a selection that is still open, do not start a second one.
+            if [[ $reply != *"invalid control request: unknown variant"* ]]; then
+                printf '%s\n' "$reply" >&2
+                exit 1
+            fi
+        fi
+        args=()
+        if [[ $1 == region ]]; then
+            geometry=$(slurp) || exit 0
+            [[ -n $geometry ]] || exit 0
+            args=(-g "$geometry")
+        fi
+        # A failed capture must not clear the clipboard or insert a partial image.
+        image=$(mktemp "${XDG_RUNTIME_DIR:?}/rusti-shot.XXXXXXXX")
+        trap 'rm -f -- "$image"' EXIT
+        grim "${args[@]}" - >"$image"
+        [[ -s $image ]]
+        wl-copy --type image/png <"$image"
+        ;;
+    *) exit 2 ;;
+esac

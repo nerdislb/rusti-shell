@@ -1,0 +1,147 @@
+#!/usr/bin/python3 -I
+"""Read-only Arch repository and optional AUR updates for Rusti's custom bar widget."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import time
+
+
+ICON = 'software-update-available-symbolic'
+UNAVAILABLE = {'text': '?', 'icon': ICON, 'class': 'unavailable',
+               'tooltip': 'System update check unavailable'}
+
+
+def shorten(ascii_text, limit):
+    return ascii_text if len(ascii_text) <= limit else ascii_text[:limit-3] + '…'
+
+
+def packages(code, output, *, aur=False):
+    if code == (1 if aur else 2) and not output:
+        return {}
+    if code != 0 or not output:
+        return None
+    result = {}
+    for row in output.splitlines():
+        # yay 13 can append the package age, e.g. [11d12h].
+        if aur:
+            row = re.sub(rb' \[[0-9ymwdhs]+\]$', b'', row)
+        match = re.fullmatch(rb'([\w@.+-]+) ([!-~]+) -> ([!-~]+)', row)
+        if not match:
+            return None
+        name, old, new = (field.decode('ascii') for field in match.groups())
+        result[name] = (old, new)
+    return result
+
+
+def aur_packages(home):
+    try:
+        result = subprocess.run(
+            ['/usr/bin/yay', '-Qua', '--color', 'never'], timeout=12,
+            env={'PATH': '/usr/bin', 'HOME': str(home), 'LC_ALL': 'C'},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    # Both an empty query and a network error can exit 1. Only a silent
+    # empty query means zero. Never relay diagnostics to the widget.
+    if result.stderr:
+        return None
+    return packages(result.returncode, result.stdout, aur=True)
+
+
+def widget(code, output, *, aur=False, foreign=None):
+    checked = time.strftime('Checked %H:%M')
+    repos = packages(code, output)
+    if not aur:
+        if repos is None:
+            return UNAVAILABLE
+        if not repos:
+            return {'text': '0', 'icon': ICON, 'class': 'ready',
+                    'tooltip': f'No repository updates · {checked}'}
+        title = '1 system update' if len(repos) == 1 else f'{len(repos)} system updates'
+        foreign = {}
+    else:
+        # Prefer the refreshed repo database if a foreign package moved there.
+        if foreign is not None:
+            foreign = {k: v for k, v in foreign.items() if k not in (repos or {})}
+        repo_label = 'Repos unavailable' if repos is None else f'{len(repos)} repo'
+        aur_label = 'AUR unavailable' if foreign is None else f'{len(foreign)} AUR'
+        title = f'{repo_label} · {aur_label}'
+        if not repos and not foreign:
+            ok = repos is not None and foreign is not None
+            return {'text': '0' if ok else '?', 'icon': ICON,
+                    'class': 'ready' if ok else 'unavailable', 'tooltip': f'{title} · {checked}',
+                    'panel': {'title': 'System updates', 'subtitle': f'{title} · {checked}'}}
+
+    repos, foreign = repos or {}, foreign or {}
+    count = len(repos) + len(foreign)
+    # Reserve room for both sources even when the preview is full.
+    limit = max(8, 16 - len(foreign))
+    rows = list(repos.items())[:limit]
+    rows.extend(('AUR/' + name, versions) for name, versions in
+                list(foreign.items())[:16 - len(rows)])
+    sections = [{'title': shorten(package, 64),
+                 'summary': f'{shorten(old, 45)} → {shorten(new, 45)}'}
+                for package, (old, new) in rows]
+    subtitle = f'{title} · {checked}'
+    if count > len(sections):
+        subtitle += ' · 16 shown'
+    return {'text': str(count) if count <= 99 else '99+', 'icon': ICON,
+            'class': 'new', 'tooltip': f'{title} · {checked}',
+            'panel': {'title': 'System updates', 'subtitle': subtitle, 'sections': sections}}
+
+
+def check(aur=False):
+    try:
+        home = Path.home()
+        db = home / '.cache/rusti-updates'
+        # checkupdates uses an unquoted database path in its shell cleanup trap.
+        if not db.is_absolute() or re.search(r'[\s*?\[\]]', str(db)):
+            return UNAVAILABLE
+        db.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = db.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or (db / 'sync').is_symlink()):
+            return UNAVAILABLE
+        # Keep the lock in the child even if Rusti stops the widget mid-sync.
+        result = subprocess.run(
+            ['/usr/bin/flock', '-w', '70', str(db), '/usr/bin/timeout', '-k', '3s', '60s',
+             '/usr/bin/checkupdates', '--nocolor'],
+            env={'PATH': '/usr/bin', 'HOME': str(home), 'LC_ALL': 'C',
+                 'CHECKUPDATES_DB': str(db)},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return widget(result.returncode, result.stdout, aur=aur,
+                      foreign=aur_packages(home) if aur else None)
+    except (OSError, RuntimeError):
+        return UNAVAILABLE
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--once', action='store_true', help='print one widget and exit')
+    parser.add_argument('--aur', action='store_true', help='also query AUR updates with yay')
+    args = parser.parse_args(argv)
+    while True:
+        data = check(args.aur)
+        print(json.dumps(data), flush=True)
+        if args.once:
+            return
+        # Include time spent suspended, without waking the machine or polling.
+        delay = 900 if data['class'] == 'unavailable' else 3600
+        fd = os.timerfd_create(time.CLOCK_BOOTTIME)
+        try:
+            os.timerfd_settime(fd, initial=delay)
+            os.read(fd, 8)
+        finally:
+            os.close(fd)
+
+
+if __name__ == '__main__':
+    if os.geteuid() == 0:
+        raise SystemExit('Run as your regular user, not root.')
+    os.umask(0o077)
+    main()

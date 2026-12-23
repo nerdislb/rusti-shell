@@ -1,0 +1,51 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    env:
+      DBUS_SESSION_BUS_ADDRESS: 'disabled:'
+      DBUS_SYSTEM_BUS_ADDRESS: 'disabled:'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      RUSTUP_TOOLCHAIN: '1.100.1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust tools
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Install GTK and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libgtk-4-dev libgtk4-layer-shell-dev gir1.2-gtk-4.0 python3-gi \
+            dbus-daemon desktop-file-utils jq util-linux systemd
+      - name: Offline AI widget tests
+        run: /usr/bin/python3 -I scripts/check-ai-usage.py
+      - name: Offline install and rollback checks
+        run: /usr/bin/python3 -I scripts/check-install-rollback.py
+      - name: Session fixtures (no compositor)
+        run: /usr/bin/python3 -I scripts/check-m4-session.py --fixtures-only
+      - name: OSD rapid-input fixtures (no compositor)
+        run: /usr/bin/python3 -I scripts/check-osd-rapid.py --fixtures-only
+      - name: Popup blur fixtures (no compositor)
+        run: /usr/bin/python3 -I scripts/check-popup-blur.py --fixtures-only
+      - name: Geometry and motion fixtures (no compositor)
+        run: /usr/bin/python3 -I scripts/check-geometry-motion.py --fixtures-only
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Rust tests
+        run: cargo test --workspace --locked

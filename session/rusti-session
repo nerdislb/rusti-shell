@@ -1,0 +1,126 @@
+#!/bin/bash
+# Start only from a new local greeter login, never as a nested session.
+set -euo pipefail
+
+fail() {
+    printf 'rusti-session: %s\n' "$1" >&2
+    exit 1
+}
+
+[[ $# == 0 ]] || fail 'No arguments expected.'
+for key in DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET UMBRIEL_SOCKET RUSTI_CONTROL_SOCKET \
+           SWAYSOCK I3SOCK HYPRLAND_INSTANCE_SIGNATURE RUSTI_SESSION SSH_CONNECTION SSH_CLIENT SSH_TTY; do
+    [[ ! -v $key ]] || fail "Use a fresh local login ($key is set)."
+done
+[[ ${XDG_SESSION_TYPE:-} != x11 ]] || fail 'Refusing an X11 login.'
+# A remote login may not set any SSH markers (e.g. a web terminal).
+[[ -n ${XDG_SEAT:-} && ${XDG_VTNR:-} =~ ^[1-9][0-9]*$ ]] || fail 'Missing local seat or VT.'
+case ${XDG_SESSION_REMOTE:-0} in
+    0|no|false) ;;
+    *) fail 'Refusing a remote login.' ;;
+esac
+[[ ${XDG_RUNTIME_DIR:-} == /* && -d $XDG_RUNTIME_DIR && -O $XDG_RUNTIME_DIR ]] ||
+    fail 'Missing user runtime directory.'
+# Accept one local Unix address only. D-Bus punctuation in a path could add another endpoint.
+[[ ! -L $XDG_RUNTIME_DIR && $XDG_RUNTIME_DIR =~ ^/[A-Za-z0-9_./-]+$ ]] || fail 'Unsafe runtime path.'
+# Hold the private runtime directory across startup and teardown. Python closes
+# the fd in the child so desktop applications do not inherit the login lock.
+exec 9<"$XDG_RUNTIME_DIR"
+flock -n 9 || fail 'Another Rusti session is starting or stopping.'
+# A second VT can have an empty display environment but share the same user bus.
+for socket in "$XDG_RUNTIME_DIR"/{wayland-*,umbriel-*.sock,rusti-*.sock}; do
+    [[ ! -e $socket && ! -L $socket ]] || fail 'Log out of the existing desktop first.'
+done
+bus=$XDG_RUNTIME_DIR/bus
+[[ ! -L $bus && -S $bus && -O $bus ]] || fail 'Missing or unsafe user bus socket.'
+address=unix:path=$bus
+[[ ${DBUS_SESSION_BUS_ADDRESS-$address} == "$address" ]] || fail 'Unexpected session bus address.'
+export DBUS_SESSION_BUS_ADDRESS=$address
+
+export RUSTI_CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME:?}/.config}/rusti"
+[[ $RUSTI_CONFIG_DIR == /* ]] || fail 'Expected an absolute configuration path.'
+for file in "$RUSTI_CONFIG_DIR"/{umbriel.toml,config.toml,theme.toml,style.css}; do
+    [[ -f $file && -r $file && -s $file ]] || fail "Missing or empty file: $file"
+done
+for tool in umbriel rustid rustictl rusti-session-action jq timeout mktemp rm busctl flock python3 \
+            swayidle swaylock awww-daemon awww polkit-gnome-authentication-agent-1 \
+            wl-paste wl-copy cliphist grim slurp foot nano gio glycin-thumbnailer pactl; do
+    path=$(type -P "$tool") && [[ -f $path && -x $path ]] ||
+        fail "Required executable not found: $tool"
+done
+
+# A socket may be stale or have a listener that never finishes authentication.
+timeout -k 1s 2s busctl --address="$address" --auto-start=no --timeout=1s call \
+    org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetId >/dev/null ||
+    fail 'User bus did not answer GetId.'
+
+config=$RUSTI_CONFIG_DIR/umbriel.toml
+# Reject warnings too: a fallback to Umbriel's defaults is not a rusti session.
+umbriel config validate --json -c "$config" |
+    jq -se 'length == 1 and (.[0] | .valid == true and .diagnostics == [])' >/dev/null ||
+    fail 'Check umbriel.toml and its optional color include.'
+
+export RUSTI_SESSION=1 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=umbriel
+# When Wayland goes away first, both clients can exit before unlinking their
+# sockets. Keep the greeter waiting until their endpoints have settled.
+exec python3 -I -S -c '
+import errno, os, signal, socket, stat, subprocess, sys, time
+
+runtime = os.environ["XDG_RUNTIME_DIR"]
+root = os.fstat(9)
+if not (stat.S_ISDIR(root.st_mode) and root.st_uid == os.getuid()
+        and stat.S_IMODE(root.st_mode) == 0o700 and os.path.samestat(root, os.lstat(runtime))):
+    sys.exit("rusti-session: Expected a private runtime directory.")
+
+child = deferred = None
+
+def forward(sig, frame):
+    global deferred
+    if child is None:
+        deferred = sig
+    else:
+        child.send_signal(sig)
+
+for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    signal.signal(sig, forward)
+child = subprocess.Popen(["umbriel", "-c", sys.argv[1]])
+if deferred:
+    child.send_signal(deferred)
+status = child.wait()
+
+# Only these two names, absent at login. Never sweep the runtime directory.
+def cleanup(name, deadline):
+    path = os.path.join(runtime, name)
+    # Pin the original inode even if the name is replaced while waiting.
+    fd = os.open(name, os.O_PATH | os.O_NOFOLLOW)
+    try:
+        before = os.fstat(fd)
+        if not (stat.S_ISSOCK(before.st_mode) and before.st_uid == os.getuid() and before.st_nlink == 1):
+            return
+        while os.path.samestat(root, os.lstat(runtime)) and os.path.samestat(before, os.lstat(name)):
+            # Bound sockets can refuse connections before listen().
+            with open("/proc/net/unix", "rb") as table:
+                bound = any(line.rstrip(b"\n").endswith(b" " + os.fsencode(path)) for line in table)
+            if not bound:
+                with socket.socket(socket.AF_UNIX) as probe:
+                    probe.setblocking(False)
+                    if probe.connect_ex(path) == errno.ECONNREFUSED and os.path.samestat(before, os.lstat(name)):
+                        os.unlink(name)
+                return
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(0.05)
+    finally:
+        os.close(fd)
+
+os.fchdir(9)
+deadline = time.monotonic() + 1
+for name in ("rusti-wayland-0.sock", "wayland-0-awww-daemon.sock"):
+    try:
+        cleanup(name, deadline)
+    except FileNotFoundError:
+        pass
+    except OSError as err:
+        print("rusti-session: socket cleanup failed:", err, file=sys.stderr)
+sys.exit(status if status >= 0 else 128 - status)
+' "$config"

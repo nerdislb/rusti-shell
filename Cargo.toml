@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/rusti-core",
+    "crates/rusti-umbriel",
+    "crates/rusti-services",
+    "crates/rusti-ui",
+    "crates/rusti-cli",
+]
+
+[workspace.package]
+version = "0.2.0-beta.1"
+license = "MIT"
+repository = "https://github.com/nerdislb/rusti-shell"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+gtk4 = { version = "0.11", features = ["v4_16"] }
+gtk4-layer-shell = "0.9"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal"] }
+async-channel = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+socket2 = "0.6"
+toml = "0.9"
+notify = "8"
+clap = { version = "4", features = ["derive"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy", "service", "tracing"] }
+tempfile = "3"
+
+[workspace.lints.clippy]
+all = "warn"
+unwrap_used = "warn"
