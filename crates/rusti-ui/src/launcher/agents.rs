@@ -11,9 +11,20 @@ pub(super) struct Source {
 }
 
 impl Source {
-    pub fn items(&self) -> Vec<Item> {
+    pub fn items(&self, attention: bool) -> Vec<Item> {
         let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or_default();
-        self.list.agents.iter().map(|a| item(a, now)).collect()
+        self.list
+            .agents
+            .iter()
+            .filter(|a| {
+                !attention
+                    || matches!(
+                        a.state,
+                        AgentState::Blocked(_) | AgentState::Error | AgentState::Finished
+                    )
+            })
+            .map(|a| item(a, now))
+            .collect()
     }
 
     /// Shown when no row matches.

@@ -1,0 +1,611 @@
+#!/usr/bin/python3 -I
+"""On-demand GTK companion for Rusti. No daemon, history collector or startup hook."""
+import datetime as dt
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess as sp
+import tempfile
+import threading
+import time
+import tomllib
+import urllib.parse
+import urllib.request
+from contextlib import contextmanager
+
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango
+
+HOME = Path.home()
+STATE = Path(os.getenv("XDG_STATE_HOME") or HOME / ".local/state") / "rusti"
+CONF = Path(os.getenv("RUSTI_CONFIG_DIR") or Path(os.getenv("XDG_CONFIG_HOME") or HOME / ".config") / "rusti")
+VERSION = Path("/usr/local/sbin/rusti-version")
+PROJECTS = "desk-projects.json"
+INBOX = "reminder-inbox.json"
+SCHEDULE = "reminders.json"
+OPTIONS = "desk-options.json"
+MODES = ("Agents", "Projects", "Clipboard", "Notes", "Files", "Windows", "Calc", "Wallpaper")
+ACTIONS = {m: ["toggle", "launcher", "--mode", m.lower()] for m in MODES}
+ACTIONS.update({"Quiet mode": ["toggle", "dnd"], "Keep awake": ["toggle", "caffeine"],
+                "Control Center": ["toggle", "control-center"], "Screenshot": ["capture", "region"]})
+DEFAULTS = ["Agents", "Projects", "Clipboard", "Quiet mode"]
+APPS = ["Terminal", "Editor", "Files"]
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def trusted_dir(path):
+    require(path.is_absolute() and path.resolve() == path, "Use a local folder without links.")
+    info = path.stat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022,
+            "Check folder permissions.")
+
+
+@contextmanager
+def locked():
+    trusted_dir(STATE)
+    fd = os.open(STATE, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def read(path, limit=65536, private=True):
+    trusted_dir(path.parent)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as f:
+        m = os.fstat(fd)
+        require(stat.S_ISREG(m.st_mode) and m.st_uid == os.getuid() and m.st_nlink == 1
+                and not (m.st_mode & (0o077 if private else 0o022)), "Unsafe file permissions.")
+        data = f.read(limit + 1)
+        require(len(data) <= limit, "File is too large.")
+        return data
+
+
+def load(name, fallback=None):
+    try:
+        data = json.loads(read(STATE / name))
+    except FileNotFoundError:
+        return [] if fallback is None else fallback
+    require(isinstance(data, list if fallback is None else type(fallback)), "Unexpected data format.")
+    return data
+
+
+def atomic(path, data, before=None):
+    trusted_dir(path.parent)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        try:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+            if before is not None:
+                require(read(path, 1024*1024, False) == before, "File changed. Reopen this page.")
+            os.replace(f.name, path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
+
+def save(name, value):
+    data = json.dumps(value, ensure_ascii=False).encode()
+    require(len(data) <= 65536, "Storage limit reached.")
+    atomic(STATE / name, data)
+
+
+def update(name, fn):
+    with locked():
+        rows = load(name)
+        fn(rows)
+        save(name, rows)
+
+
+def options(**changes):
+    with locked():
+        settings = load(OPTIONS, {})
+        settings.update(changes)
+        save(OPTIONS, settings)
+
+
+def resolve_reminder(item, minutes, now=None):
+    with locked():
+        inbox = load(INBOX)
+        require(item in inbox, "Reminder already handled.")
+        if minutes:
+            rows = load(SCHEDULE)
+            when = (int(time.time() if now is None else now) // 60 + minutes + 1) * 60
+            require(len(rows) < 64, "Schedule is full. Nothing changed.")
+            if [when, item[1]] not in rows:
+                rows.append([when, item[1]])
+                save(SCHEDULE, sorted(rows))
+        inbox.remove(item)
+        save(INBOX, inbox)
+
+
+def agenda_today(data, day):
+    _, groups = data
+    events = []
+    if groups and len(groups[0]) == 3:
+        groups = [("Calendar", groups)]
+    for _, rows in groups:
+        for start, end, title in rows:
+            if isinstance(start, int):
+                at = dt.datetime.fromtimestamp(start)
+                last = dt.datetime.fromtimestamp(max(start, end - 1)).date()
+                if at.date() <= day <= last:
+                    events.append((at.strftime("%H:%M") if at.date() == day else "Ongoing", title))
+            elif start <= day.isoformat() < end:
+                events.append(("All day", title))
+    return sorted(events, key=lambda x: (x[0][0].isdigit(), x[0]))
+
+
+def weather(city):
+    def get(api, **params):
+        with urllib.request.urlopen(api + "?" + urllib.parse.urlencode(params), timeout=6) as reply:
+            return json.loads(reply.read(65536))
+    places = get("https://geocoding-api.open-meteo.com/v1/search", name=city, count=1).get("results")
+    require(places, "City not found.")
+    p = places[0]
+    v = get("https://api.open-meteo.com/v1/forecast", latitude=p["latitude"], longitude=p["longitude"],
+            current="temperature_2m,precipitation,wind_speed_10m")["current"]
+    return (f"{p['name']}, {p.get('country_code','')}   ·   {v['temperature_2m']} °C"
+            f"   ·   {v['precipitation']} mm   ·   wind {v['wind_speed_10m']} km/h")
+
+
+def run(argv, timeout=4):
+    return sp.run(argv, capture_output=True, timeout=timeout, check=True).stdout
+
+
+def add_project(name, folder, apps):
+    path = Path(folder).expanduser()
+    require(re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", name), "Use letters, numbers, - or _ for the workspace.")
+    require(path.is_absolute() and path.is_dir() and path.resolve() == path and path != Path("/")
+            and str(path).isprintable(), "Choose a project folder without symbolic links.")
+    require(apps and all(app in APPS for app in apps), "Select at least one application.")
+    def add(rows):
+        require(len(rows) < 32 and not any(r[0] == name for r in rows), "Workspace exists or list is full.")
+        rows.append([name, str(path), apps])
+    update(PROJECTS, add)
+
+
+def bindings(source):
+    table = tomllib.loads(source.decode()).get("keybinds", {})
+    return {k: v["action"][6:] for k,v in table.items() if isinstance(v,dict)
+            and v.get("action","").startswith(("spawn rustictl ", "spawn rusti-desk"))}
+
+
+def rebind(source, old, new):
+    # Only a single quoted key may change. Preserve unrelated TOML and comments byte for byte.
+    require(re.fullmatch(r"(?:(?:Mod|Ctrl|Alt|Shift)\+){1,4}[A-Za-z0-9_]{1,32}",new),
+            "Use a modifier and a key, e.g. Mod+Ctrl+J.")
+    def normalize(s):
+        *mods,key = s.lower().replace("super+", "mod+").split("+")
+        return (tuple(sorted(mods)),key)
+    require(old in bindings(source), "Unknown Rusti shortcut.")
+    orig = tomllib.loads(source.decode())
+    keys = orig["keybinds"]
+    require(normalize(new) not in map(normalize,keys), "Shortcut already assigned.")
+    text,n = re.subn(r'(?m)^([ \t]*)"'+re.escape(old)+r'"(?=[ \t]*=)',
+                     lambda m: m[1]+json.dumps(new),source.decode())
+    require(n == 1, "Only simple, unique key bindings can be edited.")
+    keys[new] = keys.pop(old)
+    require(orig == tomllib.loads(text), "Unexpected change. Nothing saved.")
+    return text.encode()
+
+
+def change_shortcut(source,old,new):
+    path = CONF / "umbriel.toml"
+    revised = rebind(source,old,new)
+    with locked():
+        with tempfile.NamedTemporaryFile(dir=CONF,suffix=".toml") as test:
+            test.write(revised)
+            test.flush()
+            info=json.loads(run(["umbriel","config","validate","--json","-c",test.name]))
+            require(info["valid"] and not info["diagnostics"],"Umbriel rejected this binding.")
+        atomic(CONF/"umbriel.before-desk.toml",source)
+        atomic(path,revised,source)
+        try:
+            run(["umbriel","msg","config-reload"])
+        except (OSError,sp.SubprocessError):
+            atomic(path,source,revised)
+            raise ValueError("Could not reload. Original file restored.") from None
+
+
+def box(horizontal=False, gap=9):
+    return Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL if horizontal else Gtk.Orientation.VERTICAL,spacing=gap)
+
+
+def label(text, style=""):
+    widget = Gtk.Label(label=text, xalign=0, hexpand=True, wrap=True, selectable=False)
+    widget.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    if style:
+        widget.add_css_class(style)
+    return widget
+
+
+def btn(text,fn,style=""):
+    b = Gtk.Button(label=text, valign=Gtk.Align.CENTER)
+    if style:
+        b.add_css_class(style)
+    b.connect("clicked",lambda *_:fn())
+    return b
+
+
+def entry(hint,limit=100):
+    return Gtk.Entry(placeholder_text=hint, max_length=limit, hexpand=True)
+
+
+def append(row,*children):
+    for child in children:
+        row.append(child)
+    return row
+
+
+PALETTES = {'ink': ['#100f19', '#1b1929', '#2c2841', '#f3efff', '#b3abc9', '#b3a5ff', '#403854'], 'mist': ['#131b26', '#1c2838', '#29394c', '#eef5ff', '#abbfd7', '#99c5f5', '#384e65'], 'sage': ['#101b19', '#192924', '#263b34', '#e8f7ef', '#a5c1b6', '#92d7b4', '#35554a'], 'ember': ['#1b1515', '#2c201e', '#422e28', '#fff2e9', '#d2b3a5', '#ffb486', '#5e4138']}
+
+def desk_style():
+    try:
+        config=tomllib.loads(read(CONF/"config.toml",1048576,False).decode())
+        profile=config.get("appearance",{}).get("profile","ink")
+    except (OSError,ValueError):
+        profile="ink"
+    colors=PALETTES.get(profile,PALETTES["ink"])
+    css="".join(f"@define-color rd_{key} {val};" for key,val in zip(
+        ("bg","surface","hover","fg","muted","accent","border"),colors))
+    return css+"""
+    window.rusti-desk, .rusti-desk headerbar {background: @rd_bg; color:@rd_fg;}
+    .rusti-desk {font-family: "Adwaita Sans", sans-serif; font-size: 15px;}
+    .desk-nav {background: @rd_surface; padding: 18px 12px; min-width:154px;}
+    .desk-brand {margin: 6px 12px 22px; color: @rd_accent; font-weight:800; letter-spacing: 2px;}
+    .rusti-desk button {background:@rd_hover; box-shadow:none; border: 1px solid @rd_border;
+                       border-radius: 9px; color:@rd_fg; padding: 7px 12px; font-weight:500;}
+    .rusti-desk button.flat {background:transparent; color:@rd_muted; border-color:transparent;}
+    .desk-nav button {padding: 10px 12px;}
+    .rusti-desk button:hover {background:mix(@rd_hover,@rd_accent,.14); color:@rd_fg;}
+    .rusti-desk button.suggested-action {background:@rd_accent; color:@rd_bg; font-weight:700;}
+    .desk-nav button.flat.suggested-action {background: @rd_hover; color:@rd_accent; border-color:@rd_border;}
+    .rusti-desk checkbutton:checked check {background:@rd_accent; color:@rd_bg; border-color:@rd_accent;}
+    .rusti-desk entry, .rusti-desk textview text {color:@rd_fg; background:@rd_surface; caret-color:@rd_fg;}
+    .rusti-desk entry {border: 1px solid @rd_border; border-radius: 9px; padding:6px 12px;}
+    .rusti-desk entry:focus-within {border-color:@rd_accent;}
+    .rusti-desk entry placeholder {color:@rd_muted;}
+    .rusti-desk textview {padding: 12px; background:@rd_surface;}
+    .desk-body {padding: 21px 24px 18px;}
+    .desk-title {font-size: 1.8em; font-weight: 750;}
+    .desk-section {font-weight: 700; margin-top: 12px; color: @rd_accent;}
+    .desk-note {color:@rd_muted; font-size: .94em;}
+    .desk-item {padding: 9px 13px; background: @rd_surface; border-radius: 10px;}
+    .desk-status {padding: 5px 16px; font-size: .94em; color:@rd_accent;}
+    """
+
+
+class Desk(Gtk.Application):
+    __gtype_name__ = "RustiDeskApplication"
+    pages = ("Today","Agents","Projects","Clipboard","Shortcuts","Settings")
+
+    def __init__(self):
+        super().__init__(application_id="org.rusti.Desk")
+        self.win = None
+        self.page = "Today"
+        self.generation = 0
+
+    def do_activate(self):
+        if self.win:
+            self.win.present()
+            return
+        self.win = Gtk.ApplicationWindow(application=self,title="Rusti Desk",
+                                         default_width=796,default_height=704)
+        style = Gtk.CssProvider()
+        style.load_from_string(desk_style())
+        self.win.add_css_class("rusti-desk")
+        Gtk.StyleContext.add_provider_for_display(self.win.get_display(),style,600)
+        nav = box(gap=5)
+        nav.add_css_class("desk-nav")
+        self.nav={}
+        nav.append(label("RUSTI DESK","desk-brand"))
+        icons=["x-office-calendar","utilities-terminal","folder","edit-paste","input-keyboard","emblem-system"]
+        for name,icon in zip(self.pages,icons):
+            b=btn(name,lambda n=name:self.go(n),"flat")
+            b.set_child(append(box(True,12),Gtk.Image.new_from_icon_name(icon+"-symbolic"),label(name)))
+            nav.append(b)
+            self.nav[name]=b
+        nav.append(Gtk.Box(vexpand=True))
+        nav.append(btn("KI-Cockpit ↗",self.cockpit,"flat"))
+        version=label("0.3   ·   Local beta","desk-note")
+        version.set_margin_start(12)
+        nav.append(version)
+        nav.set_hexpand(False)
+        self.scroll = Gtk.ScrolledWindow(hexpand=True,vexpand=True)
+        self.scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
+        self.note=label("","desk-status")
+        self.win.set_child(append(box(True,0),nav,append(box(gap=0),self.scroll,self.note)))
+        keys=Gtk.EventControllerKey()
+        keys.connect("key-pressed",self.key)
+        self.win.add_controller(keys)
+        self.go("Today")
+        self.win.present()
+
+    def key(self,_,key,*args):
+        if key == Gdk.KEY_Escape:
+            self.win.close()
+            return True
+        return False
+
+    def guard(self,fn):
+        try:
+            fn()
+        except (ValueError,OSError,TypeError,KeyError,IndexError,sp.SubprocessError) as e:
+            self.note.set_label(str(e) if type(e) is ValueError else "Unavailable. Check your settings and try again.")
+
+    def task(self,worker,accept):
+        token=self.generation
+        def finish(result,problem):
+            if token==self.generation:
+                if problem:
+                    self.note.set_label(problem)
+                else:
+                    self.guard(lambda:accept(result))
+            return False
+        def background():
+            try:
+                result=worker()
+            except Exception:
+                GLib.idle_add(finish,None,"Unavailable. Check your connection or settings.")
+            else:
+                GLib.idle_add(finish,result,None)
+        threading.Thread(target=background,daemon=True).start()
+
+    def add(self,*widgets):
+        append(self.body,*widgets)
+
+    def action(self,name,fn,style=""):
+        return btn(name,lambda:self.guard(fn),style)
+
+    def row(self,text,*buttons):
+        row=append(box(True),label(text),*buttons)
+        row.add_css_class("desk-item")
+        self.add(row)
+
+    def section(self,text):
+        self.add(label(text,"desk-section"))
+
+    def change(self,fn):
+        fn()
+        self.go(self.page)
+
+    def go(self,page):
+        self.generation+=1
+        self.page=page
+        for name,b in self.nav.items():
+            b.remove_css_class("suggested-action")
+            if name==page:
+                b.add_css_class("suggested-action")
+        self.note.set_label("")
+        self.body=box()
+        self.body.add_css_class("desk-body")
+        self.scroll.set_child(self.body)
+        self.scroll.set_min_content_width(430)
+        self.scroll.get_vadjustment().set_value(0)
+        self.add(append(box(True),label(page,"desk-title"),
+                        self.action("Refresh",lambda:self.go(page),"flat")))
+        self.guard(getattr(self,page.lower()))
+
+    def launch(self,name):
+        run(["rustictl",*ACTIONS[name]])
+        if name in MODES or name in ("Screenshot","Control Center"):
+            self.win.close()
+        else:
+            self.note.set_label(name+" toggled.")
+
+    def cockpit(self):
+        self.guard(lambda: Gio.AppInfo.launch_default_for_uri("http://127.0.0.1:9317/",None))
+
+    def resolve(self,item,minutes):
+        resolve_reminder(item,minutes)
+        self.go("Today")
+        if minutes:
+            try:
+                run(["rustictl","reload"])
+                self.note.set_label("Snoozed for 10 minutes, rounded up to the next minute.")
+            except (OSError,sp.SubprocessError):
+                self.note.set_label("Saved. Reload Rusti before the reminder is due.")
+
+    def today(self):
+        now=dt.datetime.now()
+        self.add(label(now.strftime("%A, %d %B"),"desk-note"))
+        prefs=load(OPTIONS,{})
+        quick=[n for n in prefs.get("quick",DEFAULTS) if n in ACTIONS]
+        for i in range(0,len(quick),3):
+            row=box(True)
+            row.set_homogeneous(True)
+            for name in quick[i:i+3]:
+                row.append(self.action(name,lambda n=name:self.launch(n)))
+            self.add(row)
+        city=prefs.get("city","")
+        if city:
+            summary=label("Weather from Open-Meteo…","desk-note")
+            self.add(summary)
+            self.task(lambda:weather(city),summary.set_label)
+        inbox=load(INBOX)
+        if inbox:
+            self.section("Due · including quiet hours")
+            for item in reversed(inbox):
+                self.row(dt.datetime.fromtimestamp(item[0]).strftime("%d %b  %H:%M")+"   "+item[1],
+                         self.action("+10 min",lambda x=item:self.resolve(x,10)),
+                         self.action("Done",lambda x=item:self.resolve(x,0)))
+        self.section("Tasks")
+        task=entry("Add a task",180)
+        def add():
+            title=task.get_text().strip()
+            require(title and title.isprintable(),"Enter a short task.")
+            def insert(rows):
+                require(len(rows)<64 and title not in rows,"Duplicate task or full list.")
+                rows.append(title)
+            self.change(lambda:update("desk-tasks.json",insert))
+        task.connect("activate",lambda *_:self.guard(add))
+        self.add(append(box(True),task,self.action("Add",add,"suggested-action")))
+        for text in load("desk-tasks.json"):
+            self.row(text,self.action("Done",lambda t=text:self.change(lambda:update(
+                "desk-tasks.json",lambda rows:rows.remove(t)))))
+        self.section("Today's agenda")
+        events=[]
+        try:
+            snapshot=json.loads(read(STATE/"icloud/agenda.json",4*1024*1024))
+            events=agenda_today(snapshot,now.date())
+            self.add(label(dt.datetime.fromtimestamp(snapshot[0]).strftime("Calendar snapshot · %d %b  %H:%M"),"desk-note"))
+        except FileNotFoundError:
+            pass
+        for stamp,title in load(SCHEDULE):
+            due=dt.datetime.fromtimestamp(stamp)
+            if due.date()==now.date():
+                events.append((due.strftime("%H:%M"),title))
+        if not events:
+            self.add(label("No local events or reminders for today.","desk-note"))
+        for stamp,title in sorted(events,key=lambda e:(e[0][0].isdigit(),e[0])):
+            self.row(stamp+"     "+title)
+
+    def agents(self):
+        self.add(label("Herdr · selects the most urgent group first. Open an agent to respond there.","desk-note"))
+        summary=label("Reading Rusti…","desk-item")
+        self.add(summary)
+        def refresh():
+            if self.page!="Agents" or not self.win.get_visible():
+                return False
+            def show(data):
+                counts=data.get("agents")
+                summary.set_label("\n".join(f"{counts[k]:2}    {text}" for k,text in
+                    [("blocked","Waiting for you"),("error","Errors"),("finished","Ready for review"),
+                     ("working","Working"),("idle","Idle")]) if counts is not None else "Herdr integration is off.")
+                GLib.timeout_add_seconds(4,lambda: refresh() if self.generation==token else False)
+            self.task(lambda:json.loads(run(["rustictl","status","--json"])),show)
+            return False
+        token=self.generation
+        GLib.idle_add(refresh)
+        self.add(self.action("Open live agent list",lambda:self.launch("Agents"),"suggested-action"),
+                 label("Ctrl+G filters the list to requests, errors and unseen results. Enter jumps to the selected agent.","desk-note"))
+        self.section("Workspace")
+        self.row("Project sessions",self.action("Open",lambda:self.launch("Projects")))
+        self.row("OpenBot · usage and project overview",self.action("Cockpit ↗",self.cockpit))
+
+    def projects(self):
+        self.add(label("Save a named workspace and its apps. Enter opens the workspace. Ctrl+1, Ctrl+2 and so on reopen just one app in the listed order.","desk-note"))
+        self.add(self.action("Open project launcher",lambda:self.launch("Projects"),"suggested-action"))
+        for name,path,apps in load(PROJECTS):
+            self.row(name+"   ·   "+", ".join(apps)+"\n"+path,
+                     self.action("Forget",lambda n=name:self.change(lambda:update(PROJECTS,
+                         lambda r:r.__setitem__(slice(None),[v for v in r if v[0]!=n])))))
+        self.section("New workspace")
+        title=entry("Name, e.g. Rusti",48)
+        folder=entry("Project folder",4096)
+        def pick():
+            choose=Gtk.FileDialog(title="Choose project folder")
+            def ready(dialog,res):
+                try:
+                    path=dialog.select_folder_finish(res).get_path()
+                    if path:
+                        folder.set_text(path)
+                except GLib.Error:
+                    pass
+            choose.select_folder(self.win,None,ready)
+        apps=[Gtk.CheckButton(label=n,active=i==0) for i,n in enumerate(APPS)]
+        self.add(title,append(box(True),folder,self.action("Browse…",pick)),append(box(True),*apps),
+                 label("Terminal uses Foot. Editor opens VS Code in a new window. Files uses your file manager.","desk-note"))
+        def save_project():
+            add_project(title.get_text().strip(),folder.get_text(),[a.get_label() for a in apps if a.get_active()])
+            self.go("Projects")
+        self.add(self.action("Save workspace",save_project))
+
+    def clipboard(self):
+        self.add(self.action("Open clipboard history",lambda:self.launch("Clipboard"),"suggested-action"),
+                 label("Ctrl+G cycles text, links and images. Ctrl+F pins an item. Ctrl+S shows only pins.","desk-note"))
+        self.section("Saved snippets")
+        self.add(label("Saved locally as plain text. Keep passwords and private keys out of this list.","desk-note"))
+        title,body=entry("Name",60),Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        scroll=Gtk.ScrolledWindow(min_content_height=78,child=body)
+        def add():
+            buf=body.get_buffer()
+            name=title.get_text().strip()
+            text=buf.get_text(*buf.get_bounds(),False)
+            require(name and text.strip() and len(text)<=4000,"Enter a title and up to 4000 characters.")
+            def insert(rows):
+                require(len(rows)<32 and not any(r[0]==name for r in rows),"Name exists or snippets full.")
+                rows.append([name,text])
+            self.change(lambda:update("desk-snippets.json",insert))
+        self.add(title,scroll,self.action("Save snippet",add))
+        for item in load("desk-snippets.json"):
+            def copy(x=item):
+                sp.run(["wl-copy"],input=x[1].encode(),timeout=3,check=True)
+                self.note.set_label("Copied.")
+            self.row(item[0],self.action("Copy",copy),self.action("Remove",lambda x=item:self.change(
+                lambda:update("desk-snippets.json",lambda rows:rows.remove(x)))))
+
+    def shortcuts(self):
+        self.add(label("Choose a Rusti shortcut and type its replacement. Umbriel checks the file before it is saved.","desk-note"))
+        path=CONF/"umbriel.toml"
+        source=read(path,1024*1024,False)
+        keys=bindings(source)
+        require(keys,"No editable Rusti keys.")
+        picker=Gtk.DropDown.new_from_strings([k+"   ·   "+v.removeprefix("rustictl ") for k,v in keys.items()])
+        chord=entry("Mod+Ctrl+J",64)
+        def apply():
+            change_shortcut(source,list(keys)[picker.get_selected()],chord.get_text().strip())
+            self.go("Shortcuts")
+            self.note.set_label("Shortcut updated. The previous file is saved beside umbriel.toml.")
+        self.add(picker,append(box(True),chord,self.action("Apply",apply,"suggested-action")))
+        self.section("Launcher shortcuts")
+        for keyspec,meaning in [("Ctrl+G","Cycle clipboard categories or filter agents"),
+                                ("Ctrl+F","Pin a clipboard item"),("Ctrl+S","Show only pinned items"),
+                                ("p  +  Space","Open projects"),("ag  +  Space","Open agents"),
+                                ("Ctrl+Enter","Confirm Log Out after selecting it")]:
+            self.row(keyspec+"     ·     "+meaning)
+
+    def settings(self):
+        prefs=load(OPTIONS,{})
+        self.section("Today · choose up to six quick actions")
+        selected=prefs.get("quick",DEFAULTS)
+        controls={}
+        for i,k in enumerate(ACTIONS):
+            if i%3==0:
+                row=box(True)
+                row.set_homogeneous(True)
+                self.add(row)
+            controls[k]=Gtk.CheckButton(label=k,active=k in selected)
+            row.append(controls[k])
+        self.section("Weather")
+        city=entry("Optional city",72)
+        city.set_text(prefs.get("city",""))
+        self.add(city,label("When Today opens, Open-Meteo receives the city and its coordinates. Leave blank for offline use.","desk-note"))
+        def apply():
+            names=[n for n,b in controls.items() if b.get_active()]
+            require(len(names)<=6,"Select up to six actions.")
+            options(quick=names,city=city.get_text().strip())
+            self.note.set_label("Saved for Today.")
+        self.add(self.action("Save preferences",apply,"suggested-action"))
+        self.section("Local versions")
+        self.add(label("Switch between installed versions at next login. Your current desktop and open apps stay running.","desk-note"))
+        self.row("Public releases",self.action("View ↗",lambda:Gio.AppInfo.launch_default_for_uri(
+            "https://github.com/nerdislb/rusti-shell/releases",None)))
+        if VERSION.is_file():
+            def select(name):
+                self.task(lambda:run(["pkexec",str(VERSION),"select",name],90),
+                          lambda _:self.go("Settings"))
+            for line in run([str(VERSION),"list"]).decode().splitlines():
+                name,mode=line.split()
+                if mode=="selected":
+                    self.row(name+"   ·   next login")
+                else:
+                    self.row(name,self.action("Use next login",lambda n=name:select(n)))
+
+
+if __name__=="__main__":
+    os.umask(0o077)
+    STATE.mkdir(parents=True,exist_ok=True,mode=0o700)
+    raise SystemExit(Desk().run(None))

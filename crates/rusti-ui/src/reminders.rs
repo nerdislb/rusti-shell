@@ -1,7 +1,7 @@
 //! One-shot reminders. Share the bar clock; no file watcher or extra timer.
 mod agenda;
 mod cloud;
-mod store;
+pub(crate) mod store;
 use crate::launcher::folders;
 use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone};
 use gtk4::{
@@ -27,6 +27,7 @@ pub(crate) struct Controller {
     available: Cell<bool>,
     busy: Cell<bool>,
     pending_tick: Cell<bool>,
+    refresh_requested: Cell<bool>,
     loaded: Cell<bool>,
     error: Cell<Option<&'static str>>,
     view: RefCell<Weak<View>>,
@@ -43,6 +44,7 @@ impl Controller {
             available: Cell::default(),
             busy: Cell::default(),
             pending_tick: Cell::default(),
+            refresh_requested: Cell::default(),
             loaded: Cell::default(),
             error: Cell::default(),
             view: RefCell::default(),
@@ -54,6 +56,14 @@ impl Controller {
     pub(crate) fn set_available(self: &Rc<Self>, ready: bool) {
         if !self.available.replace(ready) && ready {
             self.tick();
+        }
+    }
+
+    pub(crate) fn refresh_schedule(self: &Rc<Self>) {
+        if self.busy.get() {
+            self.refresh_requested.set(true);
+        } else {
+            self.submit(Change::Load);
         }
     }
 
@@ -134,7 +144,9 @@ impl Controller {
             if draft_error && !success {
                 this.error.set(None);
             }
-            if this.pending_tick.replace(false) || (success && !due) {
+            if this.refresh_requested.replace(false) {
+                this.refresh_schedule();
+            } else if this.pending_tick.replace(false) || (success && !due) {
                 this.tick();
             }
         });

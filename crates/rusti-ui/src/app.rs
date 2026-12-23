@@ -358,7 +358,9 @@ impl DaemonState {
     }
 
     fn sync_toasts(&mut self) {
-        let monitor = self.active_monitor();
+        let presenting = self.services.privacy.screen || self.capture.recording().is_some();
+        self.notification_client.set_presenting(presenting);
+        let monitor = self.active_monitor().filter(|_| !presenting);
         self.toasts.sync(
             monitor,
             self.config_store.config().bar.clamped_width() as i32,
@@ -417,6 +419,9 @@ impl DaemonState {
     }
 
     fn reload_all(&mut self, explicit: bool) -> Result<Option<(PathBuf, ThemeConfig)>, String> {
+        if explicit {
+            self.calendar.reminders.refresh_schedule();
+        }
         let prev_profile = self.config_store.config().appearance.profile;
         let prev_wallpaper_accents = self.config_store.config().launcher.wallpaper_accents;
         let prev_effective = self.active_theme.effective().clone();
@@ -1062,13 +1067,24 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                     }
                     st.control_center.show_history(show, &st.services);
                 }
-                UiAction::HistoryMapped => {
-                    let st = state_for_ui_actions.borrow();
-                    if st.control_center.history_mapped() && st.services.notifications.unread > 0 {
-                        st.send_notification(NotificationCommand::MarkRead);
-                    }
-                }
                 UiAction::Notification(cmd) => state_for_ui_actions.borrow().send_notification(cmd),
+                UiAction::Desk => {
+                    let st = state_for_ui_actions.borrow();
+                    if st.control_center.is_open() {
+                        st.toggle_control_center();
+                    }
+                    st.runtime.spawn(async {
+                        if !tokio::process::Command::new("rusti-desk")
+                            .stderr(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .status()
+                            .await
+                            .is_ok_and(|s| s.success())
+                        {
+                            tracing::warn!("Rusti Desk unavailable");
+                        }
+                    });
+                }
                 UiAction::ToggleControlCenter => {
                     state_for_ui_actions.borrow().toggle_control_center();
                 }
@@ -1166,7 +1182,8 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                     }
                 }
                 UiAction::RecordingChanged => {
-                    let st = state_for_ui_actions.borrow();
+                    let mut st = state_for_ui_actions.borrow_mut();
+                    st.sync_toasts();
                     let recording = st.capture.recording();
                     for (_, bar) in &st.bars {
                         bar.set_recording(recording);
@@ -1313,7 +1330,11 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                 continue;
             }
             let profiles = matches!(event, ServiceEvent::PowerProfiles(_));
+            let screen = st.services.privacy.screen;
             let changed = st.services.apply_event(event);
+            if screen != st.services.privacy.screen {
+                st.sync_toasts();
+            }
             if (profiles || notifications) && changed {
                 st.sync_battery();
             }

@@ -153,6 +153,7 @@ pub enum NotificationCommand {
     ToggleDnd,
     EnableDnd(Option<Duration>),
     MarkRead,
+    DismissGroup(Vec<NotificationKey>),
     Clear,
     Dismiss(NotificationKey),
     Invoke(NotificationKey, String),
@@ -200,6 +201,7 @@ impl Row {
 #[derive(Default)]
 pub struct NotificationStore {
     rows: VecDeque<Row>,
+    presenting: bool,
     manual_dnd: bool,
     dnd_until: Option<Instant>,
     fullscreen: bool,
@@ -284,10 +286,20 @@ impl NotificationStore {
             agent: None,
         });
         let mut signals = self.limit_toasts();
-        if self.rows.len() > MAX_ENTRIES
-            && let Some(oldest) = self.rows.pop_back()
-        {
-            signals.extend(oldest.closed_if_active(DISCARDED));
+        if self.rows.len() > MAX_ENTRIES {
+            // Reserve room for recent alerts, but never let a noisy sender
+            // fill the entire archive with critical entries.
+            let index = self
+                .rows
+                .iter()
+                .enumerate()
+                .skip(10)
+                .rev()
+                .find(|(_, row)| row.entry.urgency != 2 || !row.entry.unread)
+                .map_or(MAX_ENTRIES, |(i, _)| i);
+            if let Some(oldest) = self.rows.remove(index) {
+                signals.extend(oldest.closed_if_active(DISCARDED));
+            }
         }
         (id, signals)
     }
@@ -330,7 +342,7 @@ impl NotificationStore {
     }
 
     fn dnd(&self) -> bool {
-        self.manual_dnd || (self.fullscreen && !self.bypass)
+        self.presenting || self.manual_dnd || (self.fullscreen && !self.bypass)
     }
 
     // Only hide toasts: freeing a slot must never bring back an older one.
@@ -381,6 +393,16 @@ impl NotificationStore {
                 self.manual_dnd = !self.dnd();
                 self.bypass = self.fullscreen;
                 Ok(self.limit_toasts())
+            }
+            DismissGroup(keys) => {
+                // A replacement may arrive between rendering and clicking.
+                let mut out = Vec::new();
+                for key in keys {
+                    if let Ok(signals) = self.dismiss(key) {
+                        out.extend(signals);
+                    }
+                }
+                Ok(out)
             }
             MarkRead => {
                 for row in &mut self.rows {
@@ -513,6 +535,28 @@ impl NotificationStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presentation_never_replays_cards_or_overrides_manual_dnd() {
+        let mut store = NotificationStore::default();
+        let now = Instant::now();
+        store.notify(NotificationRequest::default(), now);
+        store.presenting = true;
+        store.set_policy(false, BTreeSet::new());
+        store.notify(NotificationRequest::default(), now);
+        assert!(store.snapshot().dnd && store.snapshot().toasts.is_empty());
+        store.presenting = false;
+        store.set_policy(false, BTreeSet::new());
+        assert!(!store.snapshot().dnd && store.snapshot().toasts.is_empty());
+        assert_eq!(store.snapshot().unread, 2);
+        store
+            .command(NotificationCommand::ToggleDnd)
+            .expect("quiet");
+        store.presenting = true;
+        store.set_policy(false, BTreeSet::new());
+        store.presenting = false;
+        assert!(store.snapshot().dnd);
+    }
 
     #[test]
     fn id_wrap_skips_zero_archives_and_active_rows() {

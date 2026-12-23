@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Rusti Desk
+GenericName=Day and workspace overview
+Comment=Manage projects, agents, reminders and shortcuts
+Exec=rusti-desk
+Icon=view-grid-symbolic
+Terminal=false
+Categories=Utility;GTK;
+Keywords=Rusti;Projects;Today;Agents;Clipboard;

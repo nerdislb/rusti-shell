@@ -178,6 +178,25 @@ impl Displays {
                 }
             });
         }
+        if let Some(saved) = layout.recalled() {
+            for (p, n) in selectors.iter().zip(saved) {
+                p.set_selected(n);
+            }
+            self.caption("Saved profile matched · Test to apply");
+        }
+        let save = action("Save selection for these displays");
+        let choices = selectors.clone();
+        let original = layout.clone();
+        let hint = self.hint.clone();
+        save.connect_clicked(move |_| {
+            let picks: Vec<_> = choices.iter().map(|p| p.selected()).collect();
+            hint.set_text(if original.remember(&picks).is_some() {
+                "Profile saved. Reconnect and open Displays to recall it."
+            } else {
+                "Choose a position or check profile storage."
+            });
+        });
+        self.fields.append(&save);
         let weak = Rc::downgrade(self);
         test.connect_clicked(move |b| {
             if let Some(page) = weak.upgrade() {

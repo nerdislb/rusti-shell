@@ -55,12 +55,13 @@ pub(super) async fn open(
     commands: Vec<Vec<String>>,
     workspace: String,
     client: Option<UmbrielClient>,
+    restore_one: bool,
 ) -> Result<Option<String>> {
     let client = client.ok_or("Compositor unavailable")?;
     let switch = UmbrielAction::WorkspaceOpen {
         name: workspace.clone(),
     };
-    if !workspace.is_empty() {
+    if !workspace.is_empty() && !restore_one {
         // Ask now: the event snapshot can lag behind a window that has just been opened or closed.
         let current = client
             .workspaces()
@@ -206,4 +207,82 @@ mod tests {
         assert_eq!(report(3, &[]), None);
         assert!(super::plan(&path.join("gone"), &commands).is_err());
     }
+}
+
+/// Desk presets are declarative and never contain executable names or shell commands.
+pub(super) fn presets() -> Vec<super::model::Item> {
+    use std::{
+        fs::File,
+        io::Read,
+        os::unix::fs::{MetadataExt, OpenOptionsExt},
+    };
+    let dir = super::folders::state_dir();
+    if !super::folders::check_directory(&dir, false) {
+        return Vec::new();
+    }
+    let mut data = Vec::new();
+    let Ok(f) = File::options()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(dir.join("desk-projects.json"))
+    else {
+        return Vec::new();
+    };
+    if !f.metadata().is_ok_and(|m| {
+        m.is_file()
+            && m.mode() & 0o777 == 0o600
+            && m.uid() == rustix::process::geteuid().as_raw()
+            && m.len() <= 65536
+    }) || f.take(65537).read_to_end(&mut data).is_err()
+    {
+        return Vec::new();
+    }
+    parse_presets(&data)
+}
+
+type Preset = (String, String, Vec<String>);
+fn parse_presets(data: &[u8]) -> Vec<super::model::Item> {
+    let Ok(rows) = serde_json::from_slice::<Vec<Preset>>(data) else {
+        return Vec::new();
+    };
+    let projects: Vec<_> = rows
+        .into_iter()
+        .take(32)
+        .filter_map(|(name, path, apps)| {
+            if name.is_empty()
+                || name.len() > 48
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+                || !path.starts_with('/')
+                || path.chars().any(char::is_control)
+            {
+                return None;
+            }
+            let mut commands = apps
+                .iter()
+                .filter_map(|key| match key.as_str() {
+                    "Terminal" => Some(vec!["foot".to_string()]),
+                    "Editor" => Some(vec!["code".into(), "--new-window".into(), ".".into()]),
+                    "Files" => Some(vec!["xdg-open".into(), ".".into()]),
+                    _ => None,
+                })
+                .take(3);
+            Some(rusti_core::config::ProjectShortcutConfig {
+                workspace: name.clone(),
+                name,
+                path: path.into(),
+                command: commands.next()?,
+                apps: commands.collect(),
+            })
+        })
+        .collect();
+    super::sources::project_items(&projects)
+}
+
+#[test]
+fn desk_only_accepts_named_applications() {
+    let rows=parse_presets(br#"[["Demo","/tmp",["Terminal","Editor"]],["Reject","/tmp",["sh"]],["Bad name","/tmp",["Files"]]]"#);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "Demo");
 }

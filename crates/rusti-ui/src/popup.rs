@@ -1411,15 +1411,6 @@ impl ControlCenterPopup {
         }
     }
 
-    pub(crate) fn history_mapped(&self) -> bool {
-        let inner = self.inner.borrow();
-        inner.open
-            && inner.widgets.as_ref().is_some_and(|w| {
-                w.stack.visible_child_name().as_deref() == Some("history")
-                    && w.history.page.is_mapped()
-            })
-    }
-
     pub(crate) fn show_history(&self, show: bool, state: &ServicesState) {
         let mut inner = self.inner.borrow_mut();
         if !inner.open {
@@ -1530,6 +1521,13 @@ fn build_control_center_widgets(
     settings.add_css_class("cc-icon-btn");
     settings.add_css_class("cc-settings-link");
     settings.set_tooltip_text(Some("Rusti Settings"));
+    let desk = Button::from_icon_name("view-grid-symbolic");
+    desk.add_css_class("cc-icon-btn");
+    desk.add_css_class("cc-desk");
+    desk.set_tooltip_text(Some("Rusti Desk · Today, agents, projects and shortcuts"));
+    let tx = action_tx.clone();
+    desk.connect_clicked(move |_| send_ui_action(&tx, UiAction::Desk));
+    heading.append(&desk);
     heading.append(&settings);
     let footer = GtkBox::new(Orientation::Horizontal, 8);
     let body = pages::detail_with_footer(

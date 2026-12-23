@@ -1,0 +1,21 @@
+#!/bin/bash
+# Run as root only after reviewing and building a trusted local tree.
+# Staging never switches an existing release or restarts the running session.
+set -euo pipefail
+export PATH=/usr/bin
+export LC_ALL=C
+umask 022
+root=/usr/local/lib/rusti/desktop
+[[ $EUID = 0 && $# = 2 && $1 =~ ^[0-9][a-zA-Z0-9._-]{0,62}$ && $2 = /* ]]
+install -d -m755 "$root" "$root/releases"
+cd "$root"
+[[ ! -e releases/$1 && ! -L releases/$1 ]]
+tmp=$(mktemp -d .stage-XXXXXXXX)
+for bin in rustid rustictl; do
+    [[ -f $2/$bin && -x $2/$bin ]]
+    install -m755 "$2/$bin" "$tmp/$bin"
+    cmp -- "$2/$bin" "$tmp/$bin"
+done
+(cd "$tmp" && sha256sum rustid rustictl > SHA256SUMS)
+chmod 755 "$tmp"
+mv -T "$tmp" "releases/$1"

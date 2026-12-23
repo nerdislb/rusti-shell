@@ -123,6 +123,10 @@ fn card(e: &NotificationEntry, tx: &Sender) -> GtkBox {
     if e.unread {
         source.add_css_class("unread");
     }
+    if e.urgency == 2 {
+        source.set_label(&format!("!  {}", source.text()));
+        source.add_css_class("error");
+    }
     head.append(&source);
     let dismiss = Button::from_icon_name("window-close-symbolic");
     dismiss.set_tooltip_text(Some("Dismiss"));
@@ -396,7 +400,10 @@ pub(crate) struct History {
     pub scroll: ScrolledWindow,
     list: GtkBox,
     clear: Button,
+    filter: gtk4::ToggleButton,
+    read: Button,
     last: Option<Arc<NotificationSnapshot>>,
+    filtered: bool,
 }
 impl History {
     pub(crate) fn new(tx: &Sender) -> Self {
@@ -419,15 +426,28 @@ impl History {
         let list = GtkBox::new(Orientation::Vertical, 8);
         let scroll = crate::popup::pages::scrolling_body(&list);
         page.append(&scroll);
+        let tools = GtkBox::new(Orientation::Horizontal, 6);
+        let filter = gtk4::ToggleButton::with_label("Unread");
+        filter.add_css_class("cc-sink-toggle");
+        let read = Button::with_label("Mark all read");
+        read.add_css_class("cc-sink-toggle");
+        read.add_css_class("cc-read-all");
+        bind(&read, NotificationCommand::MarkRead, tx);
+        tools.append(&filter);
+        tools.append(&read);
+        page.insert_child_after(&tools, Some(&header));
         let actions = tx.clone();
-        page.connect_map(move |_| {
-            let _ = actions.try_send(UiAction::HistoryMapped);
+        filter.connect_toggled(move |_| {
+            let _ = actions.try_send(UiAction::History(true));
         });
         Self {
+            filter,
+            read,
             page,
             scroll,
             list,
             clear,
+            filtered: false,
             last: None,
         }
     }
@@ -438,11 +458,22 @@ impl History {
         self.last = None;
     }
     pub(crate) fn sync(&mut self, s: &Arc<NotificationSnapshot>, tx: &Sender) {
-        if self.last.as_ref().is_some_and(|last| Arc::ptr_eq(last, s)) {
+        if self.filtered == self.filter.is_active()
+            && self.last.as_ref().is_some_and(|last| Arc::ptr_eq(last, s))
+        {
             return;
         }
         self.reset();
-        for group in groups(s) {
+        self.filtered = self.filter.is_active();
+        self.read.set_sensitive(s.unread > 0);
+        let mut sections = groups(s);
+        sections.sort_by_key(|rows| !rows.iter().any(|e| e.urgency == 2 && e.unread));
+        for mut group in sections {
+            group.retain(|e| !self.filtered || e.unread);
+            if group.is_empty() {
+                continue;
+            }
+            group.sort_by_key(|e| !(e.urgency == 2 && e.unread));
             if group.len() > 1 {
                 let name = plain(&group[0].app_name, 48);
                 let name = if name.is_empty() {
@@ -452,25 +483,38 @@ impl History {
                 };
                 let heading = label(&format!("{name} · {}", group.len()), "cc-section-title");
                 heading.add_css_class("cc-app-group");
-                self.list.append(&heading);
+                let row = GtkBox::new(Orientation::Horizontal, 4);
+                row.append(&heading);
+                let remove = Button::with_label("Dismiss group");
+                remove.add_css_class("cc-sink-toggle");
+                remove.add_css_class("cc-dismiss-group");
+                bind(
+                    &remove,
+                    NotificationCommand::DismissGroup(group.iter().map(|e| e.key).collect()),
+                    tx,
+                );
+                row.append(&remove);
+                self.list.append(&row);
             }
             for entry in group {
                 self.list.append(&card(entry, tx));
             }
         }
         let empty = self.list.first_child().is_none();
-        self.clear.set_sensitive(s.available && !empty);
+        self.clear
+            .set_sensitive(s.available && !empty && !self.filtered);
         if empty {
             self.list.append(&Label::new(Some(if s.available {
-                "No notifications"
+                if self.filtered {
+                    "No unread notifications"
+                } else {
+                    "No notifications"
+                }
             } else {
                 "Notifications unavailable"
             })));
         }
         self.last = Some(s.clone());
-        if self.page.is_mapped() && s.unread > 0 {
-            let _ = tx.try_send(UiAction::HistoryMapped);
-        }
     }
 }
 #[cfg(test)]

@@ -45,9 +45,9 @@ pub enum UiAction {
     Widget(String, crate::widget::Action),
     /// Toggle the Control Center popup anchored to the bar.
     ToggleControlCenter,
+    Desk,
     Notification(rusti_services::notifications::NotificationCommand),
     History(bool),
-    HistoryMapped,
     /// Toggle the Calendar popup anchored to the clock.
     ToggleCalendar,
     /// Notify the daemon that collapsible group visibility changed so it can

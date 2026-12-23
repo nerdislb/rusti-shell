@@ -4,6 +4,8 @@
 
 [Features and commands](#features-and-commands) · [Continuous integration](#continuous-integration) · [Quick diagnostics](#quick-diagnostics) · [Optional standalone login](#optional-standalone-login) · [Shell animations](#shell-animations) · [Panel blur and AI usage](#panel-blur-and-ai-usage) · [System updates (Arch Linux and CachyOS)](#system-updates-arch-linux-and-cachyos) · [Custom bar widgets](#custom-bar-widgets) · [Umbriel colors](#umbriel-colors) · [Launcher (Palette B)](#launcher-palette-b) · [Control Center](#control-center) · [Wi-Fi and Bluetooth](#wi-fi-and-bluetooth) · [Displays & Docking](#displays--docking) · [Optional laptop controls](#optional-laptop-controls) · [Notifications](#notifications) · [Coding agents](#coding-agents) · [Screenshots and recordings](#screenshots-and-recordings) · [Workspace](#workspace) · [Runtime and test dependencies](#runtime-and-test-dependencies) · [Isolated Dev Harness and Acceptance Gates](#isolated-dev-harness-and-acceptance-gates)
 
+See [Rusti Desk](desk.md) for the on-demand workspace, quick actions and local version management.
+
 ## Features and commands
 
 - **Left vertical bar (`rustid`, `namespace = "rusti-bar"`):** Per-monitor left layer-shell bar with exact 36 px logical width, 36 px exclusive zone (verified stable across dock focus changes and collapsed/expanded end groups), and full output height. Includes a minute-aligned `EB Garamond` vertical clock (with `systemd-logind` `PrepareForSleep` resume refresh and click-to-open calendar popup), per-output Umbriel workspace indicators (click + scroll), a pinned + running application dock (right-click context menu for pinning, unpinning and reordering, vertical drag-to-reorder persisted in `$XDG_STATE_HOME/rusti/dock-pins.json`, and a compact window count badge + left-click window picker for apps with multiple live windows; text metadata only because Umbriel IPC does not expose safe window previews), collapsible `group:tray` and `group:system` (`lid-awake` pill + pausable CPU/RAM readout) end groups, and compact Wi-Fi / Bluetooth / Audio / Battery status icons.
@@ -307,7 +309,7 @@ Select an advertised resolution and refresh rate for a single active display,
 or for a laptop panel (`eDP`) and one external monitor. With both active, choose
 **Above**, **Below**, **Left** or **Right** relative to the laptop.
 
-**Test** applies the selection through Umbriel. Choose **Keep** to use it for
+Save selection stores the advertised modes and position for matching screens. The saved choices are preselected on the next visit. **Test** applies the selection through Umbriel. Choose **Keep** to use it for
 this session only, or **Revert** to go back. Leaving the page or not confirming
 within 15 seconds also requests a rollback. Rusti checks the actual modes and
 positions; it does not edit your saved Umbriel profile. If the compositor stops
@@ -384,8 +386,8 @@ Manual mode and with laptop automation off. Neither changes charging limits.
 For development, run `rustid` only in the isolated harness, **not on the live session bus**. It requests `org.freedesktop.Notifications` without replacing or queueing behind another owner. A conflict or bus loss disables notifications and DND, not the rest of the shell. No other notification daemon is required.
 
 - Up to three non-focusing cards appear at the top center of the focused monitor. Click the body for the client's `default` action, if advertised, or select a labeled action. `invoke-latest` never guesses a fallback. Actions signal the sender; they do not execute commands. Resident notifications stay open after invocation.
-- Open **Notifications** in Control Center or click the tray group's badge to read history. Opening Control Center alone does not mark anything read. The badge shows unread items up to `9+`, or a dash in Do Not Disturb. DND hides current cards and suppresses new ones without replaying them later.
-- History and DND live in RAM until the service stops. The store holds at most 50 entries (including active transients), evicting the oldest first. Transients never enter history or unread counts. Replacing a live ID updates one entry and resets its deadline. By default low/normal urgency expires after 3/5 seconds and critical never expires. Explicit zero means no expiry. Expired history loses its actions; dismiss, client close and clear remove entries.
+- Open **Notifications** in Control Center or click the tray group's badge to read history. Use Unread to filter and Mark all read to acknowledge the history. Opening the page leaves unread counts intact. The badge shows unread items up to `9+`, or a dash in Do Not Disturb. DND hides current cards and suppresses new ones without replaying them later.
+- History and DND live in RAM until the service stops. The store holds at most 50 entries (including active transients), favoring unread critical alerts while retaining the latest ten entries. Transients never enter history or unread counts. Replacing a live ID updates one entry and resets its deadline. By default low/normal urgency expires after 3/5 seconds and critical never expires. Explicit zero means no expiry. Expired history loses its actions; dismiss, client close and clear remove entries.
 - Freedesktop 1.3 capabilities: `body` and `actions`. Plain text only: 128/256/4096 UTF-8 bytes for app/summary/body, up to eight actions with 128-byte keys and labels. No image data, file paths, markup, sounds or URL loading. `rustictl status --json` exposes availability, DND and counts, not notification text or action keys.
 
 - History groups entries by the sender's app name, most recent group first. Actions and unread counts still belong to individual entries.

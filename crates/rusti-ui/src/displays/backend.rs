@@ -23,6 +23,7 @@ fn mode_text(width: i32, height: i32, mhz: i32) -> String {
 pub(super) struct Screen {
     pub name: String,
     key: String,
+    identity: String,
     // Current mode first, followed only by advertised alternatives.
     pub modes: Vec<String>,
     pub pos: [i32; 2],
@@ -102,6 +103,11 @@ fn parse(outputs: &Value, config: &Value) -> Option<Vec<Screen>> {
         }
         screens.push(Screen {
             name: name.into(),
+            identity: o["config_name"]
+                .as_str()
+                .filter(|v| !v.is_empty() && v.len() <= 512)
+                .unwrap_or(name)
+                .into(),
             key: key.into(),
             modes,
             pos: [integer(&pos["x"])?, integer(&pos["y"])?],
@@ -354,5 +360,73 @@ impl Layout {
         } else {
             "Could not verify restoration. Check your displays."
         }
+    }
+}
+
+// Save advertised mode strings, never indices. Monitor enumeration can change.
+type Layouts = std::collections::BTreeMap<String, (Vec<String>, Option<usize>)>;
+impl Layout {
+    fn identity(&self) -> String {
+        let keys: Vec<_> = self.screens.iter().map(|s| &s.identity).collect();
+        json!(keys).to_string()
+    }
+    fn lookup(&self, profiles: &Layouts) -> Option<Vec<u32>> {
+        let (modes, side) = profiles.get(&self.identity())?;
+        if modes.len() != self.screens.len()
+            || side.is_some() != (modes.len() == 2)
+            || side.is_some_and(|n| n >= 4)
+        {
+            return None;
+        }
+        let mut picks = Vec::new();
+        for (s, m) in self.screens.iter().zip(modes) {
+            picks.push(s.modes.iter().position(|v| v == m)? as u32);
+        }
+        if let Some(n) = side {
+            picks.push(*n as u32);
+        }
+        Some(picks)
+    }
+    pub(super) fn recalled(&self) -> Option<Vec<u32>> {
+        self.lookup(&load_profiles()?)
+    }
+    pub(super) fn remember(&self, picks: &[u32]) -> Option<()> {
+        use std::io::Write;
+        let dir = crate::launcher::folders::state_dir();
+        if !crate::launcher::folders::check_directory(&dir, true) {
+            return None;
+        }
+        let lock = std::fs::File::open(&dir).ok()?;
+        lock.try_lock().ok()?;
+        let mut map = load_profiles()?;
+        if map.len() >= 32 && !map.contains_key(&self.identity()) {
+            return None;
+        }
+        let mut modes = Vec::new();
+        for (s, &i) in self.screens.iter().zip(picks) {
+            modes.push(s.modes.get(i as usize)?.clone());
+        }
+        map.insert(self.identity(), (modes, picks.get(2).map(|&n| n as usize)));
+        self.lookup(&map)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir).ok()?;
+        let bytes = serde_json::to_vec(&map).ok()?;
+        if bytes.len() > 65536 {
+            return None;
+        }
+        tmp.write_all(&bytes).ok()?;
+        tmp.as_file().sync_all().ok()?;
+        tmp.persist(dir.join("desk-displays.json")).ok()?;
+        Some(())
+    }
+}
+fn load_profiles() -> Option<Layouts> {
+    let dir = crate::launcher::folders::state_dir();
+    if !crate::launcher::folders::check_directory(&dir, false) {
+        return None;
+    }
+    let dir = std::fs::File::open(dir).ok()?;
+    match crate::reminders::store::private_bytes(&dir, "desk-displays.json", 65536).ok()? {
+        None => Some(Layouts::new()),
+        Some(data) => serde_json::from_slice(&data).ok(),
     }
 }

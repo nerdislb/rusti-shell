@@ -1,5 +1,7 @@
 # Rusti
 
+[Local desktop beta · Rusti Desk, shortcuts and rollback](docs/desk.md)
+
 **A Linux desktop shell for the Umbriel Wayland compositor, built with Rust, GTK 4 and Layer Shell.** A 36-pixel sidebar keeps workspaces, pinned apps and status indicators within reach. Open the launcher or Control Center when you need more room.
 
 [Build from source](#build-and-install-from-source) · [User guide](docs/reference.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Report a bug](https://github.com/nerdislb/rusti-shell/issues) · [MIT](LICENSE)

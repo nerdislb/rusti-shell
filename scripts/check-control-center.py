@@ -27,7 +27,7 @@ DETAILS = [f"{name}-page" for name in PAGES]
 # Backgrounds only: preserve the default theme's sizing and hit targets.
 EDITS = ["width-up", "icon_size-up", "apply", "profile-mist", "profile-custom", "profile-wallpaper"]
 SESSION = ["logout", "restart", "duration-15"]
-MARKERS = [*EDITS, *SESSION, "dnd", "caffeine", "timed", "confirm-banner", "app-group", "conflict", "overview", "session", "back", "slider", "toggle", "media-title", "heading", *LINKS, *DETAILS]
+MARKERS = [*EDITS, *SESSION, "dnd", "caffeine", "timed", "confirm-banner", "app-group", "read-all", "dismiss-group", "conflict", "overview", "session", "back", "slider", "toggle", "media-title", "heading", *LINKS, *DETAILS]
 COLORS = {name: (235, (13 + 15 * i) % 256, (107 + 67 * i) % 256) for i, name in enumerate(MARKERS)}
 
 # Real BlueZ is unavailable on the private bus. Supply one read-only adapter
@@ -99,7 +99,7 @@ def style():
     for name, color in PRIVACY.items():
         css += f"\n.rusti-bar .privacy-{name} {{ background: rgb{color}; }}"
     for name, color in COLORS.items():
-        kind = "button" if name in [*EDITS, *LINKS, *SESSION, "back"] else ""
+        kind = "button" if name in [*EDITS, *LINKS, *SESSION, "back", "read-all", "dismiss-group"] else ""
         selector = f".rusti-control-center {kind}.cc-{name}.cc-{name}"
         if name in ("dnd", "caffeine"):
             selector = f".rusti-control-center button.cc-{name}.cc-{name}"
@@ -538,7 +538,7 @@ scale = 1.0
             require("back" in boxes and boxes["back"][2] < image.width // 2 and boxes["back"][1] < 80,
                     "missing upper-left Back button")
         if target:
-            require(target in [*EDITS, *LINKS, "back"] and target in boxes, "not a navigation target")
+            require(target in [*EDITS, *LINKS, "back", "read-all", "dismiss-group"] and target in boxes, "not a navigation target")
             l, t, r, b = boxes[target]
             require(r - l >= 16 and b - t >= 16, f"clipped .cc-{target}")
             click(pointer, frame, x + (l + r) // 2, y + (t + b) // 2)
@@ -847,6 +847,10 @@ scale = 1.0
     toggle(True)
     page("overview", "history-link")
     until(lambda: "app-group" in frame()[1], "app group heading")
+    require(counters()["notification_unread"] == 3, "opening must not read unseen items")
+    page("history-page", "dismiss-group")
+    until(lambda: counters()["notification_unread"] == 1, "dismiss displayed group")
+    page("history-page", "read-all")
     until(lambda: counters()["notification_unread"] == 0, "read grouped history")
     page("history-page", "back")
     toggle(False)
@@ -862,7 +866,7 @@ GLib.MainLoop().run()
 """)
     until(lambda: counters()["dnd_active"] and not toast_visible(), "fullscreen DND")
     attention("codex")
-    until(lambda: counters()["notification_count"] == 4, "agent fullscreen history")
+    until(lambda: counters()["notification_count"] == 2, "agent fullscreen history after group removal")
     require(not toast_visible() and counters()["notification_toasts"] == 0, "agent bypassed DND")
     print("Agent attention: opt-in, silent hook output, private toast and DND: OK")
     stop(window)

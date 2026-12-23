@@ -1,0 +1,37 @@
+#!/bin/bash
+# Switch a complete locally installed pair. Never download or run supplied files.
+set -euo pipefail
+export PATH=/usr/bin
+export LC_ALL=C
+root=/usr/local/lib/rusti/desktop
+cd "$root"
+valid() {
+    [[ $1 =~ ^[0-9][a-zA-Z0-9._-]{0,62}$ && -d releases/$1 && ! -L releases/$1 ]]
+}
+check() (
+    valid "$1"
+    cd "releases/$1"
+    for file in rustid rustictl SHA256SUMS; do
+        [[ -f $file && ! -L $file && $(stat -c '%u' "$file") = 0 ]]
+    done
+    sha256sum rustid rustictl | cmp -s - SHA256SUMS
+)
+case ${1-} in
+    list)
+        active=$(readlink current)
+        for folder in releases/*; do
+            name=${folder#releases/}
+            valid "$name" || continue
+            if [[ "$folder" = "$active" ]]; then echo "$name selected"; else echo "$name available"; fi
+        done
+        ;;
+    select)
+        [[ $EUID = 0 && $# = 2 ]]
+        check "$2"
+        tmp=$(mktemp -d .select-XXXXXXXX)
+        trap 'rmdir "$tmp"' EXIT
+        ln -s "releases/$2" "$tmp/current"
+        mv -Tf "$tmp/current" current
+        ;;
+    *) echo "Usage: rusti-version list | select VERSION" >&2; exit 2 ;;
+esac

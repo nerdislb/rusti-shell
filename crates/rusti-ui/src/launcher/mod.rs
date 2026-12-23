@@ -164,7 +164,7 @@ impl Launcher {
             }
         }
         let emoji = sources::emoji_items();
-        let projects = sources::project_items(&config.projects);
+        let projects = Vec::new();
         let actions = sources::system_action_items();
         let p = Rc::new(Palette {
             ui: Widgets::new(&self.app, mon),
@@ -179,12 +179,15 @@ impl Launcher {
             browsing: Cell::default(),
             favorites_only: Cell::new(false),
             pinned_only: Cell::new(false),
+            logout_armed: Cell::default(),
+            category: Cell::default(),
+            attention: Cell::default(),
             config,
             usage,
             apps,
             windows: RefCell::new(WindowSource(windows, index).items()),
             emoji,
-            projects,
+            projects: RefCell::new(projects),
             actions,
             slow: RefCell::default(),
             mode: Cell::new(mode),
@@ -248,11 +251,14 @@ struct Palette {
     browsing: Cell<bool>,
     favorites_only: Cell<bool>,
     pinned_only: Cell<bool>,
+    logout_armed: Cell<bool>,
+    category: Cell<u8>,
+    attention: Cell<bool>,
     usage: Usage,
     apps: Vec<Item>,
     windows: RefCell<Vec<Item>>,
     emoji: Vec<Item>,
-    projects: Vec<Item>,
+    projects: RefCell<Vec<Item>>,
     actions: Vec<Item>,
     slow: RefCell<Vec<Item>>,
     mode: Cell<Mode>,
@@ -329,6 +335,7 @@ impl Palette {
         });
     }
     fn close(&self) {
+        self.logout_armed.set(false);
         self.open.set(false);
         self.note_search.cancel();
         self.search.borrow_mut().dismiss();
@@ -412,6 +419,7 @@ impl Palette {
                 return;
             }
             p.feedback.set(false);
+            p.logout_armed.set(false);
             if p.browsing.get() {
                 // A typed path replaces the current list, never a search prefix.
                 p.search.borrow_mut().switch_source(Mode::Wallpaper);
@@ -466,6 +474,45 @@ impl Palette {
             }
             if ctrl {
                 match key {
+                    key if p.mode.get() == Mode::Projects
+                        && key.to_unicode().is_some_and(|c| matches!(c, '1'..='9')) =>
+                    {
+                        if !p.activating.get()
+                            && let Some(target) = p.selected()
+                            && let Some(i) = key.to_unicode().and_then(|c| c.to_digit(10))
+                        {
+                            p.launch_project(&target, Some(i as usize - 1));
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                    Key::g | Key::G if p.mode.get() == Mode::Agents => {
+                        p.attention.set(!p.attention.get());
+                        p.load_agents();
+                        p.filter(None);
+                        return glib::Propagation::Stop;
+                    }
+                    Key::g | Key::G if p.mode.get() == Mode::Clipboard => {
+                        p.category.set((p.category.get() + 1) % 4);
+                        p.filter(None);
+                        return glib::Propagation::Stop;
+                    }
+                    Key::Return | Key::KP_Enter
+                        if p.logout_armed.replace(false)
+                            && matches!(
+                                p.selected(),
+                                Some(Target::System(SystemAction::Logout))
+                            ) =>
+                    {
+                        if p.ui_action_tx
+                            .try_send(UiAction::Service(ServiceCommand::Session(
+                                SessionAction::Logout,
+                            )))
+                            .is_ok()
+                        {
+                            p.close();
+                        }
+                        return glib::Propagation::Stop;
+                    }
                     Key::f | Key::F if p.mode.get() == Mode::Clipboard => {
                         p.toggle_pin();
                         return glib::Propagation::Stop;
@@ -767,7 +814,17 @@ impl Palette {
             return;
         }
         self.feedback.set(false);
+        self.logout_armed.set(false);
+        if mode == Mode::Projects {
+            let mut rows = sources::project_items(&self.config.projects);
+            rows.extend(workspace::presets());
+            self.projects.replace(rows);
+        }
+        if mode != Mode::Agents {
+            self.attention.set(false);
+        }
         if mode != Mode::Clipboard {
+            self.category.set(0);
             self.pinned_only.set(false);
         }
         self.partial.set(false);
@@ -785,12 +842,13 @@ impl Palette {
         self.note_search.cancel();
         self.search.borrow_mut().switch_source(mode);
         self.slow.borrow_mut().clear();
-        self.message
-            .set(if mode == Mode::Projects && self.projects.is_empty() {
-                "Configure [[launcher.projects]] in config.toml"
+        self.message.set(
+            if mode == Mode::Projects && self.projects.borrow().is_empty() {
+                "Add a workspace in Rusti Desk → Projects"
             } else {
                 "No results"
-            });
+            },
+        );
         if mode == Mode::Agents {
             self.load_agents();
         }
@@ -844,7 +902,7 @@ impl Palette {
     }
     fn load_agents(&self) {
         let source = self.agents.borrow();
-        self.slow.replace(source.items());
+        self.slow.replace(source.items(self.attention.get()));
         self.message.set(source.message());
     }
     fn show_agent(self: &Rc<Self>, address: String) {
@@ -863,7 +921,7 @@ impl Palette {
             Mode::Apps => f(&self.apps),
             Mode::Windows => f(&self.windows.borrow()),
             Mode::Emoji => f(&self.emoji),
-            Mode::Projects => f(&self.projects),
+            Mode::Projects => f(&self.projects.borrow()),
             Mode::Actions => f(&self.actions),
             _ => f(&self.slow.borrow()),
         }
@@ -909,6 +967,14 @@ impl Palette {
             } else {
                 model::matches(rows, &self.ui.entry.text())
             };
+            if self.mode.get() == Mode::Clipboard && self.category.get() != 0 {
+                hits.retain(|&i| match &rows[i].target {
+                    Target::Clip(line) | Target::PinnedClip(line) => {
+                        clipboard::category(line) == self.category.get()
+                    }
+                    _ => false,
+                });
+            }
             if self.pinned_only.get() {
                 hits.retain(|&i| matches!(rows[i].target, Target::PinnedClip(_)));
             }
@@ -931,6 +997,8 @@ impl Palette {
         self.move_cursor(delta, false);
     }
     fn move_cursor(self: &Rc<Self>, delta: isize, wrap: bool) {
+        self.logout_armed.set(false);
+        self.feedback.set(false);
         let n = self.hits.borrow().len();
         if n > 0 && !self.activating.get() {
             self.feedback.set(false);
@@ -966,6 +1034,32 @@ impl Palette {
                     if hits.is_empty() { 0 } else { cursor + 1 },
                     hits.len()
                 );
+                if self.mode.get() == Mode::Clipboard {
+                    status.push_str(
+                        [
+                            " · All · Ctrl+G",
+                            " · Text · Ctrl+G",
+                            " · Links · Ctrl+G",
+                            " · Images · Ctrl+G",
+                        ][self.category.get() as usize],
+                    );
+                }
+                if self.mode.get() == Mode::Agents {
+                    status.push_str(if self.attention.get() {
+                        " · Attention · Ctrl+G"
+                    } else {
+                        " · All · Ctrl+G"
+                    });
+                }
+                if self.mode.get() == Mode::Projects
+                    && let Some(Target::Project { apps, .. }) = self.selected()
+                {
+                    if apps.is_empty() {
+                        status.push_str(" · Reopen · Ctrl+1");
+                    } else {
+                        status.push_str(&format!(" · Reopen app · Ctrl+1–{}", apps.len() + 1));
+                    }
+                }
                 if self.partial.get() {
                     status.push_str(" · partial");
                 }
@@ -1062,6 +1156,42 @@ impl Palette {
             }
         }
     }
+    fn launch_project(self: &Rc<Self>, target: &Target, index: Option<usize>) {
+        if let Target::Project {
+            path,
+            command,
+            workspace,
+            apps,
+        } = target
+        {
+            let mut commands = vec![command.clone()];
+            commands.extend_from_slice(apps);
+            if let Some(i) = index {
+                let Some(command) = commands.get(i) else {
+                    return;
+                };
+                commands = vec![command.clone()];
+            }
+            self.run_action_detached(
+                workspace::open(
+                    path.clone(),
+                    commands,
+                    workspace.clone(),
+                    self.client.clone(),
+                    index.is_some(),
+                ),
+                async {},
+                |p, problem| match problem {
+                    None => p.close(),
+                    Some(text) => {
+                        p.feedback.set(true);
+                        p.ui.status.set_label(&text);
+                        p.ui.status.set_tooltip_text(Some(&text));
+                    }
+                },
+            );
+        }
+    }
     fn activate(self: &Rc<Self>) {
         if self.activating.get() {
             return;
@@ -1086,7 +1216,25 @@ impl Palette {
                     UiAction::Service(ServiceCommand::Session(SessionAction::Suspend))
                 }
                 SystemAction::Logout => {
-                    UiAction::Service(ServiceCommand::Session(SessionAction::Logout))
+                    if !self.logout_armed.replace(true) {
+                        let weak = Rc::downgrade(self);
+                        glib::timeout_add_local_once(
+                            std::time::Duration::from_secs(5),
+                            move || {
+                                if let Some(p) = weak.upgrade()
+                                    && p.logout_armed.replace(false)
+                                {
+                                    p.feedback.set(false);
+                                    p.render();
+                                }
+                            },
+                        );
+                    }
+                    self.feedback.set(true);
+                    self.ui
+                        .status
+                        .set_label("Log out? Ctrl+Enter to confirm · Esc to cancel");
+                    return;
                 }
                 SystemAction::ToggleDnd => UiAction::Notification(NotificationCommand::ToggleDnd),
                 SystemAction::ToggleCaffeine => UiAction::Service(ServiceCommand::ToggleCaffeine),
@@ -1109,33 +1257,9 @@ impl Palette {
             self.show_agent(address);
             return;
         }
-        if let Target::Project {
-            path,
-            command,
-            workspace,
-            apps,
-        } = &target
-            && (!workspace.is_empty() || !apps.is_empty())
+        if matches!(&target,Target::Project{workspace,apps,..} if !workspace.is_empty()||!apps.is_empty())
         {
-            let mut commands = vec![command.clone()];
-            commands.extend_from_slice(apps);
-            self.run_action_detached(
-                workspace::open(
-                    path.clone(),
-                    commands,
-                    workspace.clone(),
-                    self.client.clone(),
-                ),
-                async {},
-                |p, problem| match problem {
-                    None => p.close(),
-                    Some(text) => {
-                        p.feedback.set(true);
-                        p.ui.status.set_label(&text);
-                        p.ui.status.set_tooltip_text(Some(&text));
-                    }
-                },
-            );
+            self.launch_project(&target, None);
             return;
         }
         let favorites_only = self.mode.get() == Mode::Wallpaper && self.favorites_only.get();

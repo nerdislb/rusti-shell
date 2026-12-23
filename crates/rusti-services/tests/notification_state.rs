@@ -669,3 +669,47 @@ fn mute_only_matching_cards_keep_revisions_and_discard_transients() {
     assert_eq!(snap.unread, 2);
     assert_eq!(snap.entries[0].key.id, a);
 }
+
+#[test]
+fn dismiss_group_leaves_replacements_and_new_arrivals_alone() {
+    let mut store = NotificationStore::default();
+    let t = Instant::now();
+    store.notify(timed(0), t);
+    store.notify(timed(0), t);
+    let shown = store.snapshot().entries.iter().map(|e| e.key).collect();
+    store.notify(
+        NotificationRequest {
+            replaces_id: 1,
+            ..timed(0)
+        },
+        t,
+    );
+    store.notify(timed(0), t);
+    assert_eq!(
+        store.command(DismissGroup(shown)).expect("group"),
+        vec![Closed { id: 2, reason: 2 }]
+    );
+    assert_eq!(store.snapshot().unread, 2);
+    assert_eq!(store.snapshot().entries[0].key.id, 3);
+}
+
+#[test]
+fn critical_unread_survives_ordinary_flood_until_marked() {
+    let mut store = NotificationStore::default();
+    let t = Instant::now();
+    store.notify(
+        NotificationRequest {
+            urgency: 2,
+            ..timed(0)
+        },
+        t,
+    );
+    for _ in 0..60 {
+        store.notify(timed(0), t);
+    }
+    assert_eq!(store.snapshot().entries.last().expect("oldest").key.id, 1);
+    store.command(MarkRead).expect("read");
+    store.notify(timed(0), t);
+    assert_eq!(store.snapshot().unread, 1);
+    assert!(!store.snapshot().entries.iter().any(|e| e.key.id == 1));
+}

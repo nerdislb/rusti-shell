@@ -206,6 +206,18 @@ pub(super) async fn checked(line: &str, pinned: bool) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+pub(super) fn category(line: &str) -> u8 {
+    if is_image(line) {
+        return 3;
+    }
+    let text = preview(line).trim_start();
+    if text.starts_with("https://") || text.starts_with("http://") {
+        2
+    } else {
+        1
+    }
+}
+
 pub(super) fn is_image(line: &str) -> bool {
     let p = preview(line);
     p.starts_with("[[ binary data ")
@@ -306,6 +318,12 @@ mod tests {
         assert_eq!(std::fs::read_to_string(target).expect("read"), "invalid");
     }
 
+    #[test]
+    fn filters_only_use_local_previews() {
+        assert_eq!(category("9\thttps://example.org"), 2);
+        assert_eq!(category("8\t[[ binary data 114 B png 42x31 ]]"), 3);
+        assert_eq!(category("7\tnotes about https://example.org"), 1);
+    }
     #[test]
     fn preview_is_bounded_and_raster_only() {
         assert!(is_image("8\t[[ binary data 114 B png 42x31 ]]"));

@@ -30,7 +30,7 @@ fn valid((time, title): &Item) -> bool {
         && !title.chars().any(char::is_control)
 }
 
-pub(super) fn private_bytes(dir: &File, name: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+pub(crate) fn private_bytes(dir: &File, name: &str, limit: u64) -> Result<Option<Vec<u8>>> {
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let file = match openat(dir, name, flags, Mode::empty()) {
         Ok(fd) => File::from(fd),
@@ -57,7 +57,10 @@ pub(super) fn private_bytes(dir: &File, name: &str, limit: u64) -> Result<Option
 }
 
 fn read(dir: &File) -> Result<Items> {
-    let Some(bytes) = private_bytes(dir, FILE, LIMIT)? else {
+    read_named(dir, FILE)
+}
+fn read_named(dir: &File, name: &str) -> Result<Items> {
+    let Some(bytes) = private_bytes(dir, name, LIMIT)? else {
         return Ok(Items::new());
     };
     let list: Vec<Item> = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
@@ -73,12 +76,15 @@ fn read(dir: &File) -> Result<Items> {
 }
 
 fn save(dir: &File, items: &Items) -> Result<()> {
+    save_named(dir, FILE, items)
+}
+fn save_named(dir: &File, name: &str, items: &Items) -> Result<()> {
     let path = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
     let mut tmp = tempfile::NamedTempFile::new_in(&path).map_err(|_| STORAGE)?;
     let bytes = serde_json::to_vec(items).map_err(|_| STORAGE)?;
     tmp.write_all(&bytes).map_err(|_| STORAGE)?;
     tmp.as_file().sync_all().map_err(|_| STORAGE)?;
-    tmp.persist(path.join(FILE)).map_err(|_| STORAGE)?;
+    tmp.persist(path.join(name)).map_err(|_| STORAGE)?;
     // Replacement has already committed even if the filesystem lacks directory fsync.
     if dir.sync_all().is_err() {
         tracing::warn!("could not sync reminder directory");
@@ -160,11 +166,22 @@ fn apply(
             items.remove(&item);
         }
         Change::Due => {
+            // Keep a separate, bounded inbox for delivered reminders, including
+            // silent delivery. Commit before removing anything from the schedule.
+            const INBOX: &str = "reminder-inbox.json";
+            let mut inbox = read_named(dir, INBOX)?;
             while let Some(item) = items.first() {
                 if item.0 > now || !deliver(item) {
                     break;
                 }
+                inbox.insert(item.clone());
+                if inbox.len() > MAX {
+                    inbox.pop_first();
+                }
                 items.pop_first();
+            }
+            if items.len() != count {
+                save_named(dir, INBOX, &inbox)?;
             }
         }
     }
@@ -207,6 +224,9 @@ mod tests {
         assert_eq!(due(NOW + 59, true).len(), 2);
         assert_eq!(due(NOW + 60, false).len(), 2);
         assert_eq!(due(NOW + 61, true).first(), Some(&last));
+        let dir_fd = File::open(dir).expect("open fixture");
+        let inbox = read_named(&dir_fd, "reminder-inbox.json").expect("delivered inbox");
+        assert_eq!(inbox, Items::from([first]));
         change(Change::Remove(last)).expect("remove");
         assert!(change(Change::Load).expect("empty").is_empty());
     }

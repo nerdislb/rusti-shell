@@ -96,3 +96,23 @@ fn accepted_config_is_not_proof_of_applied_mode() {
     after.screens.pop();
     assert!(!after.matches(&before, &edits));
 }
+
+#[test]
+fn profiles_recheck_live_modes_and_position() {
+    let config = json!({});
+    let layout = Layout {
+        screens: parse(&fixture(), &config).expect("pair"),
+        config,
+    };
+    let mut profiles = Layouts::new();
+    let modes = layout.screens.iter().map(|s| s.modes[0].clone()).collect();
+    profiles.insert(layout.identity(), (modes, Some(3)));
+    assert_eq!(layout.lookup(&profiles), Some(vec![0, 0, 3]));
+    let mut changed = layout.clone();
+    changed.screens[0].modes.swap(0, 1);
+    assert_eq!(changed.lookup(&profiles), Some(vec![1, 0, 3]));
+    changed.screens[0].modes.pop();
+    assert_eq!(changed.lookup(&profiles), None);
+    changed.screens[0].identity = "other".into();
+    assert_eq!(changed.lookup(&profiles), None);
+}
