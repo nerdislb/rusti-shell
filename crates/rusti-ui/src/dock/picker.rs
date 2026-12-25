@@ -1,8 +1,6 @@
 //! Pure headless model and live reconciliation for multi-window dock selection.
-//!
-//! Umbriel's IPC protocol exposes window metadata and `window-focus`, without a
-//! safe window thumbnail/preview stream, so the picker presents live titles and
-//! workspace/state metadata rather than synthetic or unsafe previews.
+//! Window metadata and focus use Umbriel IPC. Live thumbnails use the same
+//! window identifiers over a separate, optional Wayland connection.
 
 use std::time::{Duration, Instant};
 

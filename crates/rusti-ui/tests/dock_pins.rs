@@ -169,6 +169,7 @@ fn dock_pins_handle_missing_desktop_entries_and_wmclass_aliases() {
     let entries = project_dock(
         &compositor,
         &DockConfig {
+            live_previews: true,
             pinned: store.pinned().to_vec(),
             icon_size: 18,
         },
@@ -293,6 +294,7 @@ fn dock_menu_model_covers_pinned_unpinned_missing_desktop_and_reorder_bounds() {
     let entries = project_dock(
         &compositor,
         &DockConfig {
+            live_previews: true,
             pinned: vec!["foot".into(), "missing-pin".into(), "helium".into()],
             icon_size: 18,
         },

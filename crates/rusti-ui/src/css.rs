@@ -824,6 +824,12 @@ pub const DEFAULT_BAR_CSS: &str = "\
     padding: 2px 0 2px 12px;\n\
 }\n\
 \n\
+.rusti-preview {\n\
+    background-color: @rusti_bg;\n\
+    border-radius: 7px;\n\
+    box-shadow: inset 0 0 0 1px @rusti_border;\n\
+}\n\
+.preview-name { font-weight: 600; font-size: 12px; }\n\
 .rusti-dock-menu contents {\n\
     background-color: alpha(@rusti_bg, 0.94);\n\
     border: 1px solid alpha(@rusti_border, 0.9);\n\

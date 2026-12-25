@@ -1,6 +1,7 @@
 //! Umbriel IPC client and compositor state for rusti.
 
 pub mod client;
+pub mod preview;
 pub mod protocol;
 pub mod state;
 

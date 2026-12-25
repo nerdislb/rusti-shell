@@ -63,6 +63,20 @@ enum Command {
         #[command(subcommand)]
         action: WallpaperAction,
     },
+    /// Start or end manual focus without changing app rules.
+    Focus {
+        #[command(subcommand)]
+        action: FocusAction,
+    },
+    /// Apply app rules from Rusti Desk without reloading the shell.
+    ReloadProfiles,
+    /// Resume a named project or start its configured apps on an empty workspace.
+    OpenSpace {
+        /// Reject a changed project definition (SHA-256 supplied by Desk).
+        #[arg(long)]
+        expect: Option<String>,
+        workspace: String,
+    },
     /// Reload configuration, theme, and stylesheet.
     Reload,
     /// Query daemon status and resource metrics.
@@ -82,7 +96,20 @@ enum Command {
 }
 
 #[derive(Debug, Subcommand)]
+enum FocusAction {
+    /// Start focus indefinitely or for 1 to 1440 minutes.
+    On {
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=1440))]
+        minutes: Option<u16>,
+    },
+    /// End manual focus.
+    Off,
+}
+
+#[derive(Debug, Subcommand)]
 enum ToggleTarget {
+    /// Toggle manual focus (quiet banners and private clock).
+    Focus,
     /// Open or close Palette B. Switch source if another source is open.
     Launcher {
         /// apps, windows, clipboard, wallpaper, calc, emoji, projects, actions, notes, files or agents.
@@ -207,9 +234,30 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let data = rusti_core::widget::WidgetData::parse(&json)?;
             (ControlRequest::WidgetSet { id, data }, None)
         }
+        Command::OpenSpace { workspace, expect } => {
+            (ControlRequest::OpenSpace { workspace, expect }, None)
+        }
+        Command::ReloadProfiles => (ControlRequest::ReloadProfiles, None),
+        Command::Focus { action } => {
+            let (enabled, minutes) = match action {
+                FocusAction::On { minutes } => (true, minutes),
+                FocusAction::Off => (false, None),
+            };
+            (
+                ControlRequest::Focus {
+                    enabled: Some(enabled),
+                    minutes,
+                },
+                None,
+            )
+        }
         Command::Toggle { target } => {
             let req = match target {
                 ToggleTarget::Launcher { mode } => ControlRequest::ToggleLauncher { mode },
+                ToggleTarget::Focus => ControlRequest::Focus {
+                    enabled: None,
+                    minutes: None,
+                },
                 ToggleTarget::Bar => ControlRequest::ToggleBar,
                 ToggleTarget::ControlCenter => ControlRequest::ToggleControlCenter,
                 ToggleTarget::Caffeine => ControlRequest::ToggleCaffeine,
@@ -330,6 +378,17 @@ fn format_status_human(report: &StatusReport) -> String {
         "off"
     };
 
+    let desktop = report.desktop.map(|d| {
+        let focus = if d.focus { "on" } else { "off" };
+        let duration = d.remaining_secs
+            .map(|s| format!(" ({} min)", s.div_ceil(60)))
+            .unwrap_or_default();
+        let error = if d.profiles_error { " (invalid profile file)" } else { "" };
+        format!("focus: {focus}{duration}\nprofiles: {} active / {} enabled{error}\nbar visible: {}\ncalendar private: {}\n",
+            d.active_profiles, d.enabled_profiles, d.bar_visible, d.calendar_private
+        )
+    }).unwrap_or_default();
+
     format!(
         "uptime: {}s\n\
          rss: {} KiB ({rss_mib:.1} MiB)\n\
@@ -347,7 +406,7 @@ fn format_status_human(report: &StatusReport) -> String {
          notification count: {}\n\
          notification unread: {}\n\
          notification toasts: {}\n\
-         last error: {last_error_line}\n",
+         last error: {last_error_line}\n{desktop}",
         report.uptime_secs,
         report.rss_kib,
         report.config_reloads,

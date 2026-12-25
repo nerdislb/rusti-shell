@@ -133,6 +133,7 @@ async fn test_inhibitor_manager_acquires_and_drops_fds_on_toggle_and_drop() {
     assert_eq!(
         manager.state(),
         InhibitorState {
+            caffeine_profile_only: false,
             caffeine_until: None,
             caffeine: false,
             lid_awake: false,
@@ -149,6 +150,7 @@ async fn test_inhibitor_manager_acquires_and_drops_fds_on_toggle_and_drop() {
     assert_eq!(
         manager.state(),
         InhibitorState {
+            caffeine_profile_only: false,
             caffeine_until: None,
             caffeine: true,
             lid_awake: false,
@@ -182,6 +184,7 @@ async fn test_inhibitor_manager_acquires_and_drops_fds_on_toggle_and_drop() {
     assert_eq!(
         manager.state(),
         InhibitorState {
+            caffeine_profile_only: false,
             caffeine_until: None,
             caffeine: true,
             lid_awake: true,
@@ -595,6 +598,7 @@ fn test_services_state_apply_event_tracks_changes() {
     assert_eq!(state.metrics, metrics);
 
     let inhibitors = InhibitorState {
+        caffeine_profile_only: false,
         caffeine_until: None,
         caffeine: true,
         lid_awake: false,
@@ -916,4 +920,38 @@ async fn test_logind_zbus_inhibit_prepare_for_sleep_session_and_backlight_on_pri
         recorder.lock().expect("lock recorder").brightness_calls,
         vec![("backlight".to_owned(), "intel_backlight".to_owned(), 60000)]
     );
+}
+
+#[tokio::test]
+async fn profile_idle_hold_keeps_manual_locks_and_timer_ownership() {
+    let _guard = PIPE_EOF_GUARD.lock().await;
+    let backend = MockInhibitBackend::default();
+    let mut m = InhibitorManager::new(backend.clone());
+    m.set_caffeine(true, Some(Duration::from_secs(60)))
+        .await
+        .expect("timer");
+    let end = m.state().caffeine_until.expect("deadline");
+    m.profile_caffeine(true).await.expect("start");
+    assert_eq!(m.state().caffeine_until, Some(end));
+    assert!(!m.state().caffeine_profile_only);
+    assert!(m.expire_caffeine(end));
+    assert!(m.state().caffeine && backend.pipe_is_open(0));
+    assert!(m.state().caffeine_profile_only);
+    m.profile_caffeine(false).await.expect("end");
+    assert!(!m.state().caffeine);
+    m.profile_caffeine(true).await.expect("start");
+    assert!(m.state().caffeine_profile_only);
+    assert!(!m.toggle_caffeine().await.expect("manual off"));
+    assert!(!m.state().caffeine_profile_only);
+    m.profile_caffeine(false).await.expect("end");
+    assert!(!m.state().caffeine);
+    m.set_caffeine(true, None).await.expect("manual on");
+    m.profile_caffeine(true).await.expect("start");
+    assert!(!m.state().caffeine_profile_only);
+    m.profile_caffeine(false).await.expect("end");
+    assert!(m.state().caffeine);
+    m.toggle_caffeine().await.expect("stop");
+    backend.set_fail_next("unavailable");
+    assert!(m.profile_caffeine(true).await.is_err());
+    assert!(!m.state().caffeine);
 }

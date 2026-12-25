@@ -1,37 +1,251 @@
-#!/bin/bash
-# Switch a complete locally installed pair. Never download or run supplied files.
-set -euo pipefail
-export PATH=/usr/bin
-export LC_ALL=C
-root=/usr/local/lib/rusti/desktop
-cd "$root"
-valid() {
-    [[ $1 =~ ^[0-9][a-zA-Z0-9._-]{0,62}$ && -d releases/$1 && ! -L releases/$1 ]]
-}
-check() (
-    valid "$1"
-    cd "releases/$1"
-    for file in rustid rustictl SHA256SUMS; do
-        [[ -f $file && ! -L $file && $(stat -c '%u' "$file") = 0 ]]
-    done
-    sha256sum rustid rustictl | cmp -s - SHA256SUMS
-)
-case ${1-} in
-    list)
-        active=$(readlink current)
-        for folder in releases/*; do
-            name=${folder#releases/}
-            valid "$name" || continue
-            if [[ "$folder" = "$active" ]]; then echo "$name selected"; else echo "$name available"; fi
-        done
-        ;;
-    select)
-        [[ $EUID = 0 && $# = 2 ]]
-        check "$2"
-        tmp=$(mktemp -d .select-XXXXXXXX)
-        trap 'rmdir "$tmp"' EXIT
-        ln -s "releases/$2" "$tmp/current"
-        mv -Tf "$tmp/current" current
-        ;;
-    *) echo "Usage: rusti-version list | select VERSION" >&2; exit 2 ;;
-esac
+#!/usr/bin/python3 -I
+"""Inspect and switch trusted local Rusti pairs, without launching either file."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import stat
+import struct
+import sys
+import tempfile
+
+ROOT = Path("/usr/local/lib/rusti/desktop")
+OWNER = 0
+NAME = re.compile(r"[0-9][a-zA-Z0-9._-]{0,62}")
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def trusted(path, kind):
+    info = path.lstat()
+    require(kind(info.st_mode) and info.st_uid == OWNER and not info.st_mode & 0o022,
+            f"Unsafe type or permissions: {path.name}")
+    return info
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verify(name):
+    require(NAME.fullmatch(name), "Invalid release name")
+    folder = ROOT / "releases" / name
+    trusted(folder, stat.S_ISDIR)
+    manifest = folder / "SHA256SUMS"
+    require(trusted(manifest, stat.S_ISREG).st_size <= 256, "Invalid manifest length")
+    hashes = {}
+    for binary in ("rustid", "rustictl"):
+        path = folder / binary
+        info = trusted(path, stat.S_ISREG)
+        require(info.st_size and info.st_mode & 0o111 == 0o111, f"Not executable: {binary}")
+        hashes[binary] = digest(path)
+    expected = "".join(f"{h}  {binary}\n" for binary, h in hashes.items())
+    require(manifest.read_bytes() == expected.encode(), f"Checksum mismatch: {name}")
+    return hashes
+
+
+def selected():
+    link = ROOT / "current"
+    try:
+        info = link.lstat()
+    except FileNotFoundError:
+        return None
+    require(stat.S_ISLNK(info.st_mode) and info.st_uid == OWNER, "Unsafe current link")
+    target = os.readlink(link)
+    name = target.removeprefix("releases/")
+    require(NAME.fullmatch(name) and target == "releases/" + name, "Invalid current link")
+    return name
+
+
+def previous(current):
+    if not current:
+        return None
+    history = ROOT / "history"
+    path = history / current
+    try:
+        trusted(history, stat.S_ISDIR)
+        info = trusted(path, stat.S_ISREG)
+    except FileNotFoundError:
+        return None
+    require(info.st_size <= 64, "Invalid rollback record")
+    name = path.read_text(encoding="ascii").removesuffix("\n")
+    if name == "-":
+        return None
+    require(NAME.fullmatch(name) and name != current, "Invalid rollback target")
+    return name
+
+
+def running():
+    # Resolve this session's server, never a similarly named process from another seat.
+    if os.geteuid() == 0:
+        return None
+    path = os.getenv("RUSTI_CONTROL_SOCKET", "")
+    if not path.strip():
+        runtime, display = os.getenv("XDG_RUNTIME_DIR"), os.getenv("WAYLAND_DISPLAY")
+        if not runtime or not display:
+            return None
+        path = str(Path(runtime) / f"rusti-{display}.sock")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(1.5)
+            conn.connect(path)
+            fmt = "iII"
+            peer = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize(fmt))
+            pid, uid, _ = struct.unpack(fmt, peer)
+            if uid != os.getuid() or pid <= 0:
+                return None
+            exe = Path(f"/proc/{pid}/exe")
+            target = Path(os.readlink(exe))
+            if target.name != "rustid":
+                return None
+            conn.sendall(b'{"cmd":"status"}\n')
+            with conn.makefile("rb") as reader:
+                response = json.loads(reader.readline(65536))
+            if not isinstance(response, dict) or response.get("status") != "status":
+                return None
+            sha = digest(exe)
+            name = target.parent.name
+            if (not NAME.fullmatch(name) or target.parent.parent != ROOT / "releases"
+                    or not exe.samefile(target)):
+                name = None
+            return {"name": name, "rustid": sha}
+    except (OSError, ValueError):
+        return None
+
+
+def report():
+    current = selected()
+    warning = None
+    try:
+        fallback = previous(current)
+    except (OSError, ValueError):
+        fallback, warning = None, "Rollback record unavailable"
+    names = {p.name for p in (ROOT / "releases").iterdir() if NAME.fullmatch(p.name)}
+    names.update(n for n in (current, fallback) if n)
+    builds = {}
+    for name in sorted(names):
+        try:
+            builds[name] = verify(name)
+        except (OSError, ValueError) as error:
+            builds[name] = {"error": str(error)}
+    return {"selected": current, "previous": fallback, "warning": warning, "builds": builds}
+
+
+def switch(current, target):
+    # Write only the *destination's* history first. Until the single current-link
+    # rename commits, the old selection and its own rollback record remain valid.
+    history = ROOT / "history"
+    history.mkdir(mode=0o755, exist_ok=True)
+    trusted(history, stat.S_ISDIR)
+    prior = current
+    if current:
+        try:
+            verify(current)
+        except (OSError, ValueError):
+            prior = None  # Recovery from a broken installation must still be possible.
+    with tempfile.TemporaryDirectory(dir=ROOT, prefix=".switch-") as tmp:
+        record = Path(tmp) / "record"
+        with record.open("x", encoding="ascii") as stream:
+            stream.write((prior or "-") + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        link = Path(tmp) / "current"
+        link.symlink_to("releases/" + target)
+        os.replace(record, history / target)
+        os.replace(link, ROOT / "current")
+
+
+def change(args):
+    current = selected()
+    if args.expect and args.expect != current:
+        raise ValueError("Selection changed. Refresh before switching.")
+    if args.action == "rollback":
+        target = previous(current)
+        require(target, "No previous selection recorded")
+        require(not args.target or args.target == target, "Rollback target changed. Refresh first.")
+    else:
+        target = args.name
+    hashes = verify(target)
+    if current == target:
+        print(f"Already selected: {target}")
+        return
+    if args.dry_run:
+        print(f"Verified for next start: {target} ({hashes['rustid'][:12]}). No change.")
+        return
+    require(os.geteuid() == OWNER, "Administrator privileges required")
+    switch(current, target)
+    print(f"Selected for next start: {target}. The running desktop is unchanged.")
+
+
+def show(data):
+    live = data["running"]
+    label = "Unavailable"
+    if live:
+        label = f"{live['name'] or 'Unmanaged'} ({live['rustid'][:12]})"
+    print("Running:    " + label)
+    for title, key in [("Next start", "selected"), ("Rollback", "previous")]:
+        name = data[key]
+        build = data["builds"].get(name, {})
+        detail = f" ({build['rustid'][:12]})" if "rustid" in build else ""
+        if "error" in build:
+            detail = " (unavailable: " + build["error"] + ")"
+        print(f"{title + ':':12}{name or 'None'}{detail}")
+    if data["warning"]:
+        print(data["warning"])
+    print("Scope: Rusti shell and CLI only. Settings and operating system stay unchanged.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("list", help="List installed releases")
+    status = commands.add_parser("status", help="Compare running and installed builds")
+    status.add_argument("--json", action="store_true")
+    for action in ("select", "rollback"):
+        sub = commands.add_parser(action, allow_abbrev=False, help="Change the next start only")
+        if action == "select":
+            sub.add_argument("name")
+        else:
+            sub.add_argument("--target", help="Require this previous release")
+        sub.add_argument("--expect", help="Require this current selection")
+        sub.add_argument("--dry-run", action="store_true", help="Check without making changes")
+    args = parser.parse_args()
+    writing = args.action in ("select", "rollback") and not args.dry_run
+    os.umask(0o022)
+    trusted(ROOT, stat.S_ISDIR)
+    trusted(ROOT / "releases", stat.S_ISDIR)
+    live = running() if args.action == "status" else None
+    fd = os.open(ROOT, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX if writing else fcntl.LOCK_SH)
+        if args.action == "list":
+            current = selected()
+            for item in sorted((ROOT / "releases").iterdir()):
+                if NAME.fullmatch(item.name) and not item.is_symlink() and item.is_dir():
+                    print(item.name, "selected" if item.name == current else "available")
+        elif args.action == "status":
+            data = report()
+            data["running"] = live
+            if args.json:
+                print(json.dumps(data))
+            else:
+                show(data)
+        else:
+            change(args)
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError) as exc:
+        sys.exit(f"rusti-version: {exc}")

@@ -90,7 +90,8 @@ struct DaemonState {
     widgets: crate::widget::Hub,
     agents: crate::agents::Hub,
     bars: Vec<(gdk::Monitor, BarWindow)>,
-    bar_visible: bool,
+    profiles: crate::profiles::Profiles,
+    focus_timer: Option<glib::SourceId>,
     config_reloads: u64,
     ui_action_tx: async_channel::Sender<UiAction>,
     backdrop: PopupBackdrop,
@@ -157,6 +158,10 @@ impl DaemonState {
             wallpaper_accent_active: self.active_theme.is_derived(),
             wallpaper_rotation_active: self.wallpaper_rotation.is_active(),
             agents: self.agents.counts(),
+            desktop: Some(self.profiles.status(
+                self.services.privacy.screen || self.capture.recording().is_some(),
+                self.dock_menu.previews.allowed(),
+            )),
         }
     }
 
@@ -350,20 +355,83 @@ impl DaemonState {
         self.dock_menu.close();
     }
 
-    fn sync_fullscreen_dnd(&self) {
+    fn update_bar_visibility(&self) {
+        let visible = self.profiles.bar_visible();
+        if !visible {
+            self.close_all_popups();
+        }
+        for (_, bar) in &self.bars {
+            bar.set_visible_bar(visible);
+        }
+    }
+
+    fn sync_profiles(&mut self) {
+        let before = self.profiles.bar_visible();
+        self.profiles.update(&self.compositor);
+        if before != self.profiles.bar_visible() {
+            self.update_bar_visibility();
+        }
         self.notification_client.set_fullscreen(
-            self.config_store.config().notifications.fullscreen_dnd
-                && crate::notifications::focused_fullscreen(&self.compositor),
+            self.profiles.effects.quiet
+                || (self.config_store.config().notifications.fullscreen_dnd
+                    && crate::notifications::focused_fullscreen(&self.compositor)),
         );
+        if let Some(handle) = self.services_handle.borrow().as_ref() {
+            let awake = self.profiles.effects.awake;
+            handle
+                .profile_awake
+                .send_if_modified(|old| std::mem::replace(old, awake) != awake);
+        }
+        self.control_center.sync_focus(
+            self.profiles.focus,
+            self.profiles.deadline,
+            self.profiles.effects.count,
+        );
+    }
+
+    fn focus(
+        state: &Rc<RefCell<Self>>,
+        enabled: Option<bool>,
+        minutes: Option<u16>,
+    ) -> Result<(), &'static str> {
+        let mut st = state.borrow_mut();
+        let duration = st.profiles.set_focus(enabled, minutes)?;
+        if let Some(source) = st.focus_timer.take() {
+            source.remove();
+        }
+        if let Some(delay) = duration {
+            let weak = Rc::downgrade(state);
+            st.focus_timer = Some(glib::timeout_add_local_once(delay, move || {
+                if let Some(state) = weak.upgrade() {
+                    state.borrow_mut().focus_timer.take();
+                    let _ = Self::focus(&state, Some(false), None);
+                }
+            }));
+        }
+        st.notification_client.set_focus(st.profiles.focus);
+        st.sync_profiles();
+        st.sync_toasts();
+        Ok(())
     }
 
     fn sync_toasts(&mut self) {
         let presenting = self.services.privacy.screen || self.capture.recording().is_some();
+        for (_, bar) in &self.bars {
+            bar.set_presenting(presenting || self.profiles.private());
+        }
+        self.dock_menu.previews.set_allowed(
+            self.config_store.config().dock.live_previews
+                && self.services.privacy.known
+                && self.services.session_unlocked
+                && !presenting
+                && !self.profiles.private(),
+        );
         self.notification_client.set_presenting(presenting);
         let monitor = self.active_monitor().filter(|_| !presenting);
         self.toasts.sync(
             monitor,
-            self.config_store.config().bar.clamped_width() as i32,
+            self.config_store.config().bar.clamped_width() as i32
+                + crate::bar::inset(self.config_store.config()),
             &self.services.notifications,
             &self.ui_action_tx,
         );
@@ -399,12 +467,24 @@ impl DaemonState {
         self.control_center
             .toggle(monitor.as_ref(), &self.services, max_vol);
         if opening {
+            self.control_center.sync_focus(
+                self.profiles.focus,
+                self.profiles.deadline,
+                self.profiles.effects.count,
+            );
             self.control_center.set_laptop_mode(self.laptop_mode);
             let _ = self.send_service_command(ServiceCommand::RefreshChargeLimit);
         }
     }
 
-    fn toggle_calendar(&self) {
+    fn toggle_calendar(&self, instance: u64) {
+        let Some((monitor, _)) = self.bars.iter().find(|(_, bar)| bar.instance == instance) else {
+            // Discard clicks queued by a disconnected output.
+            return;
+        };
+        if self.calendar.is_open() && self.calendar.open_monitor().as_ref() != Some(monitor) {
+            self.calendar.hide();
+        }
         self.launcher.hide();
         self.tray_menu.close();
         self.dock_menu.close();
@@ -414,12 +494,14 @@ impl DaemonState {
         if self.widget_dashboard.is_open() {
             self.widget_dashboard.hide();
         }
-        let monitor = self.active_monitor();
-        self.calendar.toggle(monitor.as_ref());
+        self.calendar.toggle(Some(monitor));
     }
 
     fn reload_all(&mut self, explicit: bool) -> Result<Option<(PathBuf, ThemeConfig)>, String> {
         if explicit {
+            if let Err(error) = self.profiles.reload() {
+                tracing::warn!(error, "Keeping previous desktop profiles");
+            }
             self.calendar.reminders.refresh_schedule();
         }
         let prev_profile = self.config_store.config().appearance.profile;
@@ -504,14 +586,14 @@ impl DaemonState {
             .sync_config(&self.config_store.config().dock.pinned, &self.desktop_index);
         let clock_view = clock_view_from_config(&self.config_store.config().clock, Local::now());
         let config = self.effective_config();
-        let bar_width = config.bar.clamped_width();
+        let bar_width = config.bar.clamped_width() + crate::bar::inset(&config) as u32;
         let max_vol = config.services.max_volume_percent;
         self.calendar.reminders.configure_calendar(&config.calendar);
         self.widgets.sync(&config);
         self.agents.sync(&config.agents);
         self.notification_client
             .set_muted_apps(config.muted_app_names());
-        self.sync_fullscreen_dnd();
+        self.sync_profiles();
         self.sync_laptop();
         self.sync_battery();
 
@@ -563,6 +645,9 @@ impl DaemonState {
     ) {
         self.widgets.clear();
         self.agents.stop();
+        if let Some(timer) = self.focus_timer.take() {
+            timer.remove();
+        }
         let clock_timer = self.clock_timer.take();
         self.wallpaper_rotation.stop();
         if let Some(task) = self.wallpaper_rotation_task.take() {
@@ -809,14 +894,18 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
         &desktop_index,
     );
     let (ui_action_tx, ui_action_rx) = async_channel::bounded::<UiAction>(64);
-    let initial_bar_width = config_store.config().bar.clamped_width();
+    let initial_bar_width =
+        config_store.config().bar.clamped_width() + crate::bar::inset(config_store.config()) as u32;
 
     let backdrop = PopupBackdrop::new(app);
+    let dock_menu = DockMenuHost::new();
     let launcher = crate::launcher::Launcher::new(
         app,
         backdrop.clone(),
         ctx.runtime.clone(),
         ctx.launcher_client,
+        Rc::clone(&dock_menu.previews),
+        config_store.paths().config_file.clone(),
         ui_action_tx.clone(),
     );
     let control_center = ControlCenterPopup::new(
@@ -840,8 +929,12 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
     widget_dashboard.set_update_command(config_store.config());
     let osd = OsdOverlay::new(app);
     let tray_menu = TrayMenuHost::new();
-    let dock_menu = DockMenuHost::new();
-    let capture = crate::capture::Capture::new(app, ctx.runtime.clone(), ui_action_tx.clone());
+    let capture = crate::capture::Capture::new(
+        app,
+        ctx.runtime.clone(),
+        ui_action_tx.clone(),
+        Rc::clone(&dock_menu.previews),
+    );
 
     let (widgets, widget_rx) = crate::widget::Hub::new(ctx.runtime.clone(), config_store.config());
     let (agents, agents_rx) = crate::agents::Hub::new(
@@ -876,7 +969,8 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
         runtime: ctx.runtime,
         tray_menu_client: ctx.tray_menu_client,
         bars: Vec::new(),
-        bar_visible: true,
+        profiles: crate::profiles::Profiles::new(),
+        focus_timer: None,
         config_reloads: 0,
         ui_action_tx,
         backdrop,
@@ -1088,8 +1182,11 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                 UiAction::ToggleControlCenter => {
                     state_for_ui_actions.borrow().toggle_control_center();
                 }
-                UiAction::ToggleCalendar => {
-                    state_for_ui_actions.borrow().toggle_calendar();
+                UiAction::Focus(enabled, minutes) => {
+                    let _ = DaemonState::focus(&state_for_ui_actions, enabled, minutes);
+                }
+                UiAction::ToggleCalendar(instance) => {
+                    state_for_ui_actions.borrow().toggle_calendar(instance);
                 }
                 UiAction::MetricsVisibilityChanged => {
                     state_for_ui_actions.borrow().sync_metrics_active();
@@ -1228,7 +1325,7 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                 );
                 st.compositor.apply_event(event);
                 if dock_relevant {
-                    st.sync_fullscreen_dnd();
+                    st.sync_profiles();
                 }
                 if windows {
                     st.launcher
@@ -1252,7 +1349,7 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                 (dock_relevant && st.dock_menu.is_open()).then(|| {
                     let effective_dock = rusti_core::config::DockConfig {
                         pinned: st.dock_pins.pinned().to_vec(),
-                        icon_size: st.config_store.config().dock.icon_size,
+                        ..st.config_store.config().dock.clone()
                     };
                     (
                         st.dock_menu.clone(),
@@ -1330,9 +1427,12 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                 continue;
             }
             let profiles = matches!(event, ServiceEvent::PowerProfiles(_));
-            let screen = st.services.privacy.screen;
+            let privacy_update = matches!(
+                event,
+                ServiceEvent::Privacy(_) | ServiceEvent::SessionUnlocked(_)
+            );
             let changed = st.services.apply_event(event);
-            if screen != st.services.privacy.screen {
+            if privacy_update && changed {
                 st.sync_toasts();
             }
             if (profiles || notifications) && changed {
@@ -1401,6 +1501,20 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
     glib::MainContext::default().spawn_local(async move {
         while let Ok((request, reply_tx)) = ctx.control_rx.recv().await {
             match request {
+                ControlRequest::OpenSpace { workspace, expect } => {
+                    let st = state_for_control.borrow();
+                    st.launcher.open_space(
+                        &workspace,
+                        expect.as_deref(),
+                        &st.config_store.config().launcher,
+                        move |result| {
+                            let _ = reply_tx.send(result.map_or_else(
+                                |e| ControlResponse::Err(e.into()),
+                                |_| ControlResponse::Ok,
+                            ));
+                        },
+                    );
+                }
                 ControlRequest::ToggleLauncher { mode } => {
                     let st = state_for_control.borrow();
                     if st.launcher.mode() == Some(mode) {
@@ -1440,16 +1554,30 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                 ControlRequest::NotificationClear => state_for_control
                     .borrow()
                     .notification_request(NotificationCommand::Clear, reply_tx),
+                ControlRequest::Focus { enabled, minutes } => {
+                    let result = DaemonState::focus(&state_for_control, enabled, minutes);
+                    let _ =
+                        reply_tx.send(result.map_or_else(
+                            |e| ControlResponse::Err(e.into()),
+                            |_| ControlResponse::Ok,
+                        ));
+                }
+                ControlRequest::ReloadProfiles => {
+                    let mut st = state_for_control.borrow_mut();
+                    let response = match st.profiles.reload() {
+                        Ok(()) => {
+                            st.sync_profiles();
+                            st.sync_toasts();
+                            ControlResponse::Ok
+                        }
+                        Err(e) => ControlResponse::Err(e.into()),
+                    };
+                    let _ = reply_tx.send(response);
+                }
                 ControlRequest::ToggleBar => {
                     let mut st = state_for_control.borrow_mut();
-                    st.bar_visible = !st.bar_visible;
-                    let visible = st.bar_visible;
-                    if !visible {
-                        st.close_all_popups();
-                    }
-                    for (_, bar) in &st.bars {
-                        bar.set_visible_bar(visible);
-                    }
+                    st.profiles.toggle_bar();
+                    st.update_bar_visibility();
                     let _ = reply_tx.send(ControlResponse::Ok);
                 }
                 ControlRequest::ToggleControlCenter => {
@@ -2136,7 +2264,7 @@ fn handle_open_dock_menu(
 
         let effective_dock = rusti_core::config::DockConfig {
             pinned: st.dock_pins.pinned().to_vec(),
-            icon_size: st.config_store.config().dock.icon_size,
+            ..st.config_store.config().dock.clone()
         };
         let entries = project_dock(&st.compositor, &effective_dock, &st.desktop_index);
         let Some(entry) = entries
@@ -2200,7 +2328,7 @@ fn handle_open_dock_window_picker(
         } else {
             let effective_dock = rusti_core::config::DockConfig {
                 pinned: st.dock_pins.pinned().to_vec(),
-                icon_size: st.config_store.config().dock.icon_size,
+                ..st.config_store.config().dock.clone()
             };
             let entries = project_dock(&st.compositor, &effective_dock, &st.desktop_index);
             if let Some(entry) = entries
@@ -2349,16 +2477,26 @@ fn sync_monitors(state: &Rc<RefCell<DaemonState>>, app: &Application, monitors: 
         if still_present {
             idx += 1;
         } else {
-            st.close_all_popups();
             let (_, bar) = st.bars.remove(idx);
             tracing::info!(output = %bar.output_name(), "closing bar for disconnected monitor");
             removed_bars.push(bar);
         }
     }
 
+    // Leave the calendar and its backdrop intact on an unaffected output.
+    // Never transfer private agenda contents onto a different display automatically.
+    if !removed_bars.is_empty()
+        && !st
+            .calendar
+            .open_monitor()
+            .is_some_and(|host| st.bars.iter().any(|(monitor, _)| *monitor == host))
+    {
+        st.close_all_popups();
+    }
+
     let config = st.effective_config();
     let clock_view = clock_view_from_config(&config.clock, Local::now());
-    let visible = st.bar_visible;
+    let visible = st.profiles.bar_visible();
     let ui_action_tx = st.ui_action_tx.clone();
 
     let mut newly_added_monitors = Vec::new();
@@ -2370,6 +2508,7 @@ fn sync_monitors(state: &Rc<RefCell<DaemonState>>, app: &Application, monitors: 
         let output_name = monitor_output_name(&monitor, slot_idx);
         tracing::info!(output = %output_name, "creating left bar for monitor");
         let mut bar = BarWindow::new(app, &monitor, output_name, &config, ui_action_tx.clone());
+        bar.previews = Rc::clone(&st.dock_menu.previews);
         bar.bind_calendar(&st.calendar.reminders);
         bar.update_compositor(&st.compositor, &st.desktop_index);
         bar.update_services(&st.services);
@@ -2435,6 +2574,7 @@ fn reschedule_clock_tick(state: Rc<RefCell<DaemonState>>) {
         for (_, bar) in &st.bars {
             bar.update_clock(&view);
         }
+        st.control_center.refresh_time();
         st.calendar.refresh_clock_tick();
         st.calendar.reminders.tick();
         st.calendar.reminders.calendar_tick();

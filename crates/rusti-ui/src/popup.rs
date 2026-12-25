@@ -29,9 +29,9 @@ pub const DEFAULT_CONFIRM_WINDOW: Duration = Duration::from_secs(4);
 const MIN_CONFIRM_DELAY: Duration = Duration::from_millis(500);
 
 const POPUP_GAP_PX: i32 = 10;
-const CONTROL_CENTER_BOTTOM_PX: i32 = 12;
+const CONTROL_CENTER_BOTTOM_PX: i32 = 28;
 // The stack adds a one-pixel border on each side.
-const CONTROL_CENTER_WIDTH_PX: i32 = 336;
+const CONTROL_CENTER_WIDTH_PX: i32 = 394;
 const CALENDAR_WIDTH_PX: i32 = 284;
 const TRAY_MENU_MIN_WIDTH_PX: i32 = 176;
 const TOGGLE_ICON_SIZE: i32 = 16;
@@ -549,6 +549,8 @@ mod cover;
 pub(crate) mod pages;
 
 struct ControlCenterWidgets {
+    time: Label,
+    date: Label,
     window: ApplicationWindow,
     stack: gtk4::Stack,
     controls: gtk4::ScrolledWindow,
@@ -571,6 +573,8 @@ struct ControlCenterWidgets {
     history: crate::notifications::History,
     recent_apps: crate::settings::RecentApps,
     history_button: Button,
+    focus_btn: Button,
+    focus_sub: Label,
     dnd_btn: Button,
     dnd_sub: Label,
     audio_sync_guard: SliderSyncGuard,
@@ -586,6 +590,7 @@ struct ControlCenterWidgets {
     caffeine_btn: Button,
     caffeine_sub: Label,
     lid_awake_btn: Button,
+    lid_awake_sub: Label,
     audio_value_label: Label,
     audio_mute_btn: Button,
     audio_mute_icon: Image,
@@ -751,12 +756,17 @@ impl ControlCenterInner {
         let n = &state.notifications;
         widgets.recent_apps.update(n);
         widgets.dnd_btn.set_sensitive(n.available);
-        set_css_class_active(&widgets.dnd_btn, "active", n.available && n.dnd);
-        if n.available {
-            timer_label(&widgets.dnd_sub, n.dnd_until, n.automatic_dnd);
-        } else {
-            widgets.dnd_sub.set_visible(false);
-        }
+        sync_toggle(
+            &widgets.dnd_btn,
+            &widgets.dnd_sub,
+            n.available && n.dnd,
+            n.dnd_until,
+            if !n.available {
+                Some("Unavailable")
+            } else {
+                n.automatic_dnd.then_some("Auto")
+            },
+        );
         widgets.dnd_btn.set_tooltip_text(Some(if !n.available {
             "Do Not Disturb unavailable"
         } else if n.automatic_dnd {
@@ -857,28 +867,29 @@ impl ControlCenterInner {
             }
         }
 
-        // Caffeine & Lid-Awake quick toggles
-        timer_label(
+        // Reflect the held locks, including changes made outside the popup.
+        let locks = state.inhibitors;
+        sync_toggle(
+            &widgets.caffeine_btn,
             &widgets.caffeine_sub,
-            state.inhibitors.caffeine_until,
-            false,
+            locks.caffeine,
+            locks.caffeine_until,
+            locks.caffeine_profile_only.then_some("On · App"),
         );
-        set_css_class_active(&widgets.caffeine_btn, "active", state.inhibitors.caffeine);
         widgets
             .caffeine_btn
-            .set_tooltip_text(Some(if state.inhibitors.caffeine {
-                "Caffeine: on · Right-click for duration"
+            .set_tooltip_text(Some(if locks.caffeine_profile_only {
+                "An app profile is preventing idle sleep. Right-click to set a timer."
             } else {
-                "Caffeine: off · Right-click for duration"
+                "Prevent idle sleep. Right-click to set a timer."
             }));
-        set_css_class_active(&widgets.lid_awake_btn, "active", state.inhibitors.lid_awake);
-        widgets
-            .lid_awake_btn
-            .set_tooltip_text(Some(if state.inhibitors.lid_awake {
-                "Lid-Awake: ON (click to allow lid suspend)"
-            } else {
-                "Lid-Awake: OFF (click to stay awake on lid close)"
-            }));
+        sync_toggle(
+            &widgets.lid_awake_btn,
+            &widgets.lid_awake_sub,
+            locks.lid_awake,
+            None,
+            None,
+        );
 
         // Audio slider, mute controls, output sink selector, and per-app stream mixer
         let upper_vol = f64::from(max_volume_percent.max(1));
@@ -1088,9 +1099,11 @@ impl ControlCenterInner {
             .power_profile_section
             .set_visible(power_view.visible);
         widgets.power_profile_active.set(power_view.active);
-        widgets
-            .profile_summary
-            .set_text(power_view.active.map_or("", PowerProfile::full_label));
+        widgets.profile_summary.set_text(
+            power_view
+                .active
+                .map_or("Battery", PowerProfile::full_label),
+        );
         if power_view.visible {
             for ((profile, btn), btn_view) in widgets
                 .power_profile_buttons
@@ -1249,7 +1262,19 @@ pub struct ControlCenterPopup {
     inner: Rc<RefCell<ControlCenterInner>>,
 }
 
+impl ControlCenterWidgets {
+    fn update_time(&self) {
+        let now = Local::now();
+        self.time.set_label(&now.format("%H:%M").to_string());
+        self.date.set_label(&now.format("%a, %-d %b").to_string());
+    }
+}
 impl ControlCenterPopup {
+    pub(crate) fn refresh_time(&self) {
+        if let Some(w) = &self.inner.borrow().widgets {
+            w.update_time();
+        }
+    }
     // Only mirror real samples from an already expanded metrics group.
     pub(crate) fn set_cpu(&self, percent: Option<u8>) {
         let mut inner = self.inner.borrow_mut();
@@ -1301,6 +1326,19 @@ impl ControlCenterPopup {
         }));
 
         popup
+    }
+
+    pub(crate) fn sync_focus(&self, active: bool, deadline: Option<Instant>, count: usize) {
+        let inner = self.inner.borrow();
+        let Some(w) = &inner.widgets else { return };
+        sync_toggle(&w.focus_btn, &w.focus_sub, active, deadline, None);
+        let mut hint = String::from(
+            "Pause banners and hide calendar titles at the clock. Right-click to set a timer.",
+        );
+        if count > 0 {
+            hint.push_str(&format!("\nActive app profiles: {count}"));
+        }
+        w.focus_btn.set_tooltip_text(Some(&hint));
     }
 
     /// Returns `true` when the Control Center popup is currently open.
@@ -1376,7 +1414,8 @@ impl ControlCenterPopup {
                 inner.widgets = Some(widgets);
             }
             if let Some(w) = &inner.widgets {
-                let height = monitor.map_or(600, |m| (m.geometry().height() - 32).max(1));
+                w.update_time();
+                let height = monitor.map_or(600, |m| (m.geometry().height() - 44).max(1));
                 w.controls.set_max_content_height(height);
             }
             inner.apply_services(state, max_volume_percent);
@@ -1506,17 +1545,37 @@ fn build_control_center_widgets(
     let controls = crate::notifications::scroll(&root, 600);
     stack.add_named(&controls, Some("controls"));
     let heading = GtkBox::new(Orientation::Horizontal, 8);
-    let title = Label::new(Some("CONTROL CENTER"));
+    let title = Label::new(None);
+    title.add_css_class("ie-time");
+    let date = Label::new(None);
+    date.add_css_class("ie-date");
+    date.set_halign(Align::Start);
+    let clock = GtkBox::new(Orientation::Vertical, 0);
+    clock.set_hexpand(true);
+    clock.append(&title);
+    clock.append(&date);
     title.add_css_class("cc-heading");
     title.set_halign(Align::Start);
     title.set_hexpand(true);
     let battery_level = Label::new(None);
     battery_level.add_css_class("cc-value");
-    heading.append(&title);
+    heading.append(&clock);
+    let (focus_btn, _, focus_sub) = build_quick_tile("view-reveal-symbolic", "Focus", "Off", None);
+    focus_btn.set_valign(Align::Center);
+    focus_btn.set_hexpand(false);
+    let tx = action_tx.clone();
+    focus_btn.connect_clicked(move |_| send_ui_action(&tx, UiAction::Focus(None, None)));
+    let tx = action_tx.clone();
+    pages::duration_picker(&stack, "focus", "Focus", &focus_btn, move |duration| {
+        send_ui_action(
+            &tx,
+            UiAction::Focus(Some(true), duration.map(|d| (d.as_secs() / 60) as u16)),
+        );
+    });
+    heading.append(&focus_btn);
     let battery_icon = Image::new();
     battery_icon.set_visible(false);
-    heading.append(&battery_icon);
-    heading.append(&battery_level);
+
     let settings = Button::from_icon_name("emblem-system-symbolic");
     settings.add_css_class("cc-icon-btn");
     settings.add_css_class("cc-settings-link");
@@ -1527,8 +1586,23 @@ fn build_control_center_widgets(
     desk.set_tooltip_text(Some("Rusti Desk · Today, agents, projects and shortcuts"));
     let tx = action_tx.clone();
     desk.connect_clicked(move |_| send_ui_action(&tx, UiAction::Desk));
-    heading.append(&desk);
-    heading.append(&settings);
+    let session = Button::from_icon_name("system-shutdown-symbolic");
+    session.add_css_class("cc-session-link");
+    session.set_tooltip_text(Some("Session and devices"));
+    for b in [&settings, &session] {
+        b.set_valign(Align::Center);
+        b.add_css_class("ie-circle");
+        heading.append(b);
+    }
+    let extra = pages::detail(&stack, "session", "Session and devices", &session);
+    let desk_row = GtkBox::new(Orientation::Horizontal, 12);
+    desk_row.append(&Image::from_icon_name("view-grid-symbolic"));
+    let desk_title = Label::new(Some("Rusti Desk"));
+    desk_title.set_hexpand(true);
+    desk_title.set_xalign(0.);
+    desk_row.append(&desk_title);
+    desk_row.append(&Image::from_icon_name("go-next-symbolic"));
+    desk.set_child(Some(&desk_row));
     let footer = GtkBox::new(Orientation::Horizontal, 8);
     let body = pages::detail_with_footer(
         &stack,
@@ -1553,7 +1627,7 @@ fn build_control_center_widgets(
     let row1 = GtkBox::new(Orientation::Horizontal, 6);
     row1.set_homogeneous(true);
     let (wifi_btn, wifi_icon, wifi_sub) =
-        build_quick_toggle("network-wireless-symbolic", "Wi-Fi", "Off");
+        build_quick_tile("network-wireless-symbolic", "Wi-Fi", "Off", None);
     let wifi_enabled_state = Rc::new(Cell::new(false));
     {
         let tx = action_tx.clone();
@@ -1564,7 +1638,8 @@ fn build_control_center_widgets(
         });
     }
 
-    let (bt_btn, bt_icon, bt_sub) = build_quick_toggle("bluetooth-symbolic", "Bluetooth", "Off");
+    let (bt_btn, bt_icon, bt_sub) =
+        build_quick_tile("bluetooth-symbolic", "Bluetooth", "Off", None);
     bt_btn.set_visible(false);
     let bt_powered_state = Rc::new(Cell::new(false));
     {
@@ -1599,7 +1674,8 @@ fn build_control_center_widgets(
 
     let row2 = GtkBox::new(Orientation::Horizontal, 6);
     row2.set_homogeneous(true);
-    let (dnd_btn, _, dnd_sub) = build_quick_toggle("weather-clear-night-symbolic", "DND", "Auto");
+    let (dnd_btn, _, dnd_sub) =
+        build_quick_tile("weather-clear-night-symbolic", "Quiet mode", "Off", None);
     dnd_btn.set_tooltip_text(Some("Do Not Disturb"));
     crate::notifications::bind(
         &dnd_btn,
@@ -1608,7 +1684,7 @@ fn build_control_center_widgets(
     );
 
     let (caffeine_btn, _caf_icon, caffeine_sub) =
-        build_quick_toggle("weather-clear-symbolic", "Caffeine", "");
+        build_quick_tile("weather-clear-symbolic", "Caffeine", "Off", None);
     {
         let tx = action_tx.clone();
         caffeine_btn.connect_clicked(move |_| {
@@ -1616,8 +1692,10 @@ fn build_control_center_widgets(
         });
     }
 
-    let (lid_awake_btn, _lid_icon, _lid_sub) =
-        build_quick_toggle("computer-symbolic", "Lid awake", "");
+    let (lid_awake_btn, _, lid_awake_sub) =
+        build_quick_tile("computer-symbolic", "Lid Awake", "Off", None);
+    lid_awake_btn.add_css_class("cc-lid-awake");
+    lid_awake_btn.set_tooltip_text(Some("Keep the laptop awake when the lid is closed."));
     {
         let tx = action_tx.clone();
         lid_awake_btn.connect_clicked(move |_| {
@@ -1656,11 +1734,26 @@ fn build_control_center_widgets(
         },
     );
     row2.append(&dnd_btn);
-    row2.append(&caffeine_btn);
-    row2.append(&lid_awake_btn);
+    let (power_link, _, profile_summary) = build_quick_tile(
+        "power-profile-balanced-symbolic",
+        "Power",
+        "Battery",
+        Some("go-next-symbolic"),
+    );
+    power_link.add_css_class("cc-power-link");
+    power_link.set_tooltip_text(Some("Battery details and power profiles"));
+    row2.append(&power_link);
+    row2.add_css_class("ie-pair");
+
+    let awake = GtkBox::new(Orientation::Horizontal, 6);
+    awake.set_homogeneous(true);
+    awake.append(&caffeine_btn);
+    awake.append(&lid_awake_btn);
+    awake.add_css_class("ie-pair");
 
     toggles_box.append(&row1);
     toggles_box.append(&row2);
+    toggles_box.append(&awake);
     root.append(&toggles_box);
 
     // Keep only the master controls on the overview.
@@ -1866,11 +1959,10 @@ fn build_control_center_widgets(
     brightness_section.append(&brightness_scale);
     brightness_value_label.set_margin_end(42);
     brightness_section.append(&brightness_value_label);
-    audio_section.append(&brightness_section);
+    audio_section.prepend(&brightness_section);
 
     let links = GtkBox::new(Orientation::Vertical, 2);
     links.add_css_class("cc-section");
-    let (power_link, profile_summary) = pages::link("battery-symbolic", "Battery", "cc-power-link");
     let (displays_link, display_summary) =
         pages::link("video-display-symbolic", "Displays", "cc-displays-link");
     let (history_button, history_count) = pages::link(
@@ -1880,7 +1972,7 @@ fn build_control_center_widgets(
     );
     let tx = action_tx.clone();
     history_button.connect_clicked(move |_| send_ui_action(&tx, UiAction::History(true)));
-    links.append(&power_link);
+
     links.append(&displays_link);
     links.append(&history_button);
     let (monitor_link, cpu_summary) = pages::link(
@@ -1997,17 +2089,17 @@ fn build_control_center_widgets(
 
     let media_title = Label::new(None);
     media_title.add_css_class("cc-media-title");
-    media_title.set_halign(Align::Start);
+    media_title.set_xalign(0.0);
     media_title.set_ellipsize(pango::EllipsizeMode::End);
     media_title.set_single_line_mode(true);
-    media_title.set_max_width_chars(14);
+    media_title.set_max_width_chars(1);
 
     let media_artist = Label::new(None);
     media_artist.add_css_class("cc-media-artist");
-    media_artist.set_halign(Align::Start);
+    media_artist.set_xalign(0.0);
     media_artist.set_ellipsize(pango::EllipsizeMode::End);
     media_artist.set_single_line_mode(true);
-    media_artist.set_max_width_chars(14);
+    media_artist.set_max_width_chars(1);
 
     let media_controls = GtkBox::new(Orientation::Horizontal, 2);
     media_controls.set_valign(Align::Center);
@@ -2061,9 +2153,22 @@ fn build_control_center_widgets(
     let cover = cover::Cover::attach(&media_section, &art, runtime.clone());
     media_section.append(&art);
     media_section.append(&metadata);
-    media_section.append(&media_controls);
+    metadata.append(&media_controls);
     root.append(&media_section);
-    root.append(&links);
+    let battery = GtkBox::new(Orientation::Horizontal, 10);
+    battery.add_css_class("ie-battery");
+    battery_icon
+        .bind_property("visible", &battery, "visible")
+        .sync_create()
+        .build();
+    battery.append(&battery_icon);
+    let caption = Label::new(Some("Battery"));
+    caption.set_hexpand(true);
+    caption.set_xalign(0.);
+    battery.append(&caption);
+    battery.append(&battery_level);
+    root.append(&battery);
+    root.append(&desk);
 
     // Keep the bottom row stationary when confirmation appears above it.
     let session_section = GtkBox::new(Orientation::Vertical, 6);
@@ -2122,7 +2227,8 @@ fn build_control_center_widgets(
 
     session_section.append(&confirm_banner);
     session_section.append(&session_row);
-    root.append(&session_section);
+    extra.append(&session_section);
+    extra.append(&links);
 
     let history = crate::notifications::History::new(&action_tx);
     stack.add_named(&history.page, Some("history"));
@@ -2154,6 +2260,8 @@ fn build_control_center_widgets(
     window.set_child(Some(&stack));
 
     ControlCenterWidgets {
+        time: title,
+        date,
         window,
         stack,
         controls,
@@ -2176,6 +2284,8 @@ fn build_control_center_widgets(
         history,
         recent_apps,
         history_button,
+        focus_btn,
+        focus_sub,
         dnd_btn,
         dnd_sub,
         audio_sync_guard,
@@ -2191,6 +2301,7 @@ fn build_control_center_widgets(
         caffeine_btn,
         caffeine_sub,
         lid_awake_btn,
+        lid_awake_sub,
         audio_value_label,
         audio_mute_btn,
         audio_mute_icon,
@@ -2315,20 +2426,41 @@ fn build_session_button(
     button
 }
 
-fn timer_label(label: &Label, deadline: Option<Instant>, automatic: bool) {
-    if let Some(end) = deadline {
-        let remaining = end.saturating_duration_since(Instant::now());
-        let until = Local::now() + remaining;
-        label.set_text(&format!("Until {}", until.format("%H:%M")));
-    } else if automatic {
-        label.set_text("Auto");
+fn sync_toggle(
+    button: &Button,
+    label: &Label,
+    active: bool,
+    deadline: Option<Instant>,
+    detail: Option<&str>,
+) {
+    use gtk4::{AccessibleTristate, accessible::State};
+    set_css_class_active(button, "active", active);
+    let timer = deadline.filter(|_| active).map(|end| {
+        let until = Local::now() + end.saturating_duration_since(Instant::now());
+        format!("Until {}", until.format("%H:%M"))
+    });
+    let text = timer
+        .as_deref()
+        .or(detail)
+        .unwrap_or(if active { "On" } else { "Off" });
+    if label.text().as_str() != text {
+        label.set_text(text);
     }
-    label.set_visible(deadline.is_some() || automatic);
+    button.update_state(&[State::Pressed(if active {
+        AccessibleTristate::True
+    } else {
+        AccessibleTristate::False
+    })]);
 }
 
-fn build_quick_toggle(icon_name: &str, title: &str, initial_sub: &str) -> (Button, Image, Label) {
+fn build_quick_tile(
+    icon_name: &str,
+    title: &str,
+    initial_sub: &str,
+    end_icon: Option<&str>,
+) -> (Button, Image, Label) {
     let content = GtkBox::new(Orientation::Horizontal, 6);
-    content.set_halign(Align::Center);
+    content.add_css_class("cc-tile-content");
     content.set_valign(Align::Center);
 
     let icon = Image::from_icon_name(icon_name);
@@ -2342,17 +2474,20 @@ fn build_quick_toggle(icon_name: &str, title: &str, initial_sub: &str) -> (Butto
     let sub_label = Label::new(Some(initial_sub));
     sub_label.add_css_class("cc-toggle-sub");
     sub_label.set_ellipsize(pango::EllipsizeMode::End);
-    sub_label.set_max_width_chars(10);
+    sub_label.set_max_width_chars(12);
     sub_label.set_single_line_mode(true);
-    sub_label.set_visible(!initial_sub.is_empty());
 
     content.append(&icon);
     let captions = GtkBox::new(Orientation::Vertical, 2);
     title_label.set_xalign(0.0);
-    sub_label.set_xalign(0.0);
+    sub_label.set_halign(Align::Start);
+    captions.set_hexpand(true);
     captions.append(&title_label);
     captions.append(&sub_label);
     content.append(&captions);
+    if let Some(name) = end_icon {
+        content.append(&Image::from_icon_name(name));
+    }
 
     let button = Button::new();
     button.set_child(Some(&content));
@@ -2827,6 +2962,16 @@ impl CalendarPopup {
             widgets
                 .window
                 .set_margin(Edge::Left, bar_width as i32 + POPUP_GAP_PX);
+        }
+    }
+
+    pub(crate) fn open_monitor(&self) -> Option<gdk::Monitor> {
+        let inner = self.inner.borrow();
+        let window = &inner.widgets.as_ref()?.window;
+        if inner.open && window.is_layer_window() {
+            window.monitor()
+        } else {
+            None
         }
     }
 

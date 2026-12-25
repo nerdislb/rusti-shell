@@ -18,6 +18,7 @@ pub mod motion;
 pub mod notifications;
 pub mod osd;
 pub mod popup;
+mod profiles;
 mod reminders;
 mod settings;
 pub mod wallpaper_accent;

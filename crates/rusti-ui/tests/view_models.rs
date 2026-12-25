@@ -234,6 +234,7 @@ fn test_dock_marks_only_globally_focused_window_active() {
     ]));
 
     let dock_cfg = DockConfig {
+        live_previews: true,
         pinned: vec!["foot".to_owned(), "helium".to_owned()],
         icon_size: 18,
     };
@@ -321,6 +322,7 @@ fn test_dock_merges_pinned_and_windows_via_wmclass_and_case_folding() {
     ]));
 
     let dock_cfg = DockConfig {
+        live_previews: true,
         pinned: vec![
             "hermes.desktop".to_owned(),
             "Foot".to_owned(),
@@ -753,6 +755,7 @@ fn test_reverse_dns_desktop_suffix_app_ids_resolve_and_merge_in_dock() {
     ]));
 
     let dock_cfg = DockConfig {
+        live_previews: true,
         pinned: vec!["org.telegram.desktop".to_owned()],
         icon_size: 18,
     };
@@ -1047,6 +1050,7 @@ fn test_project_status_icons_hides_absent_battery_and_formats_compact_indicators
             }],
         }),
         inhibitors: InhibitorState {
+            caffeine_profile_only: false,
             caffeine_until: None,
             caffeine: true,
             lid_awake: true,

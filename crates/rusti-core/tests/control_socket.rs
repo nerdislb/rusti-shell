@@ -128,6 +128,9 @@ async fn test_control_roundtrip_status_and_reload() {
                 | ControlRequest::ToggleLidAwake
                 | ControlRequest::ToggleLauncher { .. }
                 | ControlRequest::ToggleDnd
+                | ControlRequest::Focus { .. }
+                | ControlRequest::OpenSpace { .. }
+                | ControlRequest::ReloadProfiles
                 | ControlRequest::NotificationInvokeLatest
                 | ControlRequest::NotificationDismissLatest
                 | ControlRequest::NotificationClear
@@ -672,6 +675,9 @@ async fn test_m2_control_requests_and_status_flags_roundtrip() {
                 | ControlRequest::ToggleLidAwake
                 | ControlRequest::ToggleLauncher { .. }
                 | ControlRequest::ToggleDnd
+                | ControlRequest::Focus { .. }
+                | ControlRequest::OpenSpace { .. }
+                | ControlRequest::ReloadProfiles
                 | ControlRequest::NotificationInvokeLatest
                 | ControlRequest::NotificationDismissLatest
                 | ControlRequest::NotificationClear

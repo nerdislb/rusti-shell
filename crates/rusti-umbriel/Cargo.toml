@@ -8,6 +8,11 @@ repository.workspace = true
 description = "Umbriel IPC client and compositor state for rusti"
 
 [dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-scanner = "0.31"
+wayland-backend = "0.3"
+rustix = { version = "1", features = ["fs", "event"] }
 tokio.workspace = true
 async-channel.workspace = true
 serde.workspace = true

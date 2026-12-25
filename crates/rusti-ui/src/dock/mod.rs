@@ -3,6 +3,7 @@
 mod menu;
 mod picker;
 mod pins;
+pub(crate) mod previews;
 
 use std::cmp::Ordering;
 

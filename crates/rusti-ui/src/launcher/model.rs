@@ -57,14 +57,15 @@ pub enum Target {
     File(PathBuf),
     Agent(String),
 }
+#[derive(Clone)]
 pub struct Item {
     pub name: String,
     pub detail: String,
     pub icon: String,
     pub target: Target,
     pub usage: u32,
-    search: String,
-    secondary: String,
+    pub(super) search: String,
+    pub(super) secondary: String,
 }
 impl Item {
     pub fn new(name: &str, detail: &str, icon: &str, target: Target) -> Self {
@@ -87,49 +88,14 @@ impl Item {
         }
     }
 }
-fn fold(s: &str) -> String {
+pub(super) fn fold(s: &str) -> String {
     glib::normalize(glib::casefold(s), glib::NormalizeMode::Default)
         .chars()
         .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
         .collect()
 }
-fn score(text: &str, q: &str) -> Option<i32> {
-    if q.is_empty() {
-        return Some(0);
-    }
-    if text == q {
-        return Some(10000);
-    }
-    let mut rest = text;
-    let mut points = if text.starts_with(q) { 5000 } else { 0 };
-    for c in q.chars() {
-        let gap = rest.find(c)?;
-        points += if gap == 0 { 10 } else { -(gap as i32) };
-        rest = &rest[gap + c.len_utf8()..];
-    }
-    Some(points)
-}
 pub fn matches(items: &[Item], query: &str) -> Vec<usize> {
-    let q = fold(query.strip_prefix('/').unwrap_or(query).trim());
-    let mut hits: Vec<_> = items
-        .iter()
-        .enumerate()
-        .filter_map(|(i, row)| {
-            let quality = score(&row.search, &q)
-                .map(|s| (true, s))
-                .or_else(|| score(&row.secondary, &q).map(|s| (false, s)))?;
-            Some((
-                std::cmp::Reverse((
-                    matches!(row.target, Target::PinnedClip(_)),
-                    quality,
-                    row.usage,
-                )),
-                i,
-            ))
-        })
-        .collect();
-    hits.sort_unstable();
-    hits.into_iter().map(|(_, i)| i).collect()
+    super::search::rank(items, query)
 }
 
 /// Computes the next selection index given `cursor`, result count `len`, step `delta`,

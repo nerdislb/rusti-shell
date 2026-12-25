@@ -232,6 +232,9 @@ fn test_cli_roundtrip_status_toggle_reload_and_quit() {
         | ControlRequest::ToggleLidAwake
         | ControlRequest::ToggleLauncher { .. }
         | ControlRequest::ToggleDnd
+        | ControlRequest::Focus { .. }
+        | ControlRequest::OpenSpace { .. }
+        | ControlRequest::ReloadProfiles
         | ControlRequest::NotificationInvokeLatest
         | ControlRequest::NotificationDismissLatest
         | ControlRequest::NotificationClear
@@ -741,4 +744,32 @@ fn status_human_output_reports_wallpaper_rotation_state() {
             "expected '{expected_line}' in status output, got:\n{stdout}"
         );
     }
+}
+
+#[test]
+fn space_request_forwards_one_literal_selector() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("ctl");
+    let (seen, server) = spawn_mock_daemon(&path, 1, |_| ControlResponse::Ok);
+    let output = Command::new(env!("CARGO_BIN_EXE_rustictl"))
+        .env("RUSTI_CONTROL_SOCKET", path)
+        .args([
+            "open-space",
+            "--expect",
+            &"f".repeat(64),
+            "--",
+            "Design & QA",
+        ])
+        .output()
+        .expect("cli");
+    server.join().expect("server");
+    assert!(output.status.success());
+    assert_eq!(
+        seen.lock().expect("requests").as_slice(),
+        [ControlRequest::OpenSpace {
+            workspace: "Design & QA".into(),
+            expect: Some("f".repeat(64))
+        }]
+    );
+    assert_eq!(output.stdout, b"ok\n");
 }

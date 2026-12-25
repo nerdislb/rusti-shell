@@ -38,6 +38,9 @@ const STREAM_DROP_TIMEOUT: Duration = Duration::from_millis(100);
     default_path = "/org/freedesktop/login1"
 )]
 trait LogindManager {
+    #[zbus(name = "GetSession")]
+    fn get_session(&self, id: &str) -> zbus::Result<zbus::OwnedObjectPath>;
+
     #[zbus(name = "Inhibit")]
     fn inhibit(&self, what: &str, who: &str, why: &str, mode: &str) -> zbus::Result<zbus::OwnedFd>;
 
@@ -52,6 +55,87 @@ trait LogindManager {
 
     #[zbus(signal, name = "PrepareForSleep")]
     fn prepare_for_sleep(&self, start: bool) -> zbus::Result<()>;
+}
+
+/// Require positive confirmation from the current session. A missing bus,
+/// owner change or unknown property must not keep an old permission alive.
+pub(crate) async fn watch_session(
+    conn: zbus::Connection,
+    tx: async_channel::Sender<ServiceEvent>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let mut delay = 2;
+    while !tx.is_closed() {
+        let started = Instant::now();
+        if run_cancellable(&mut shutdown, session_changes(&conn, &tx))
+            .await
+            .is_none()
+        {
+            return;
+        }
+        if !crate::send_cancellable(&tx, ServiceEvent::SessionUnlocked(false), &mut shutdown).await
+        {
+            return;
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            delay = 2;
+        }
+        if !crate::sleep_cancellable(Duration::from_secs(delay), &mut shutdown).await {
+            return;
+        }
+        delay = (delay * 2).min(60);
+    }
+}
+
+async fn session_changes(
+    conn: &zbus::Connection,
+    tx: &async_channel::Sender<ServiceEvent>,
+) -> Option<()> {
+    let manager = LogindManagerProxy::new(conn).await.ok()?;
+    let id = std::env::var("XDG_SESSION_ID").unwrap_or_default();
+    let path = manager.get_session(&id).await.ok()?;
+    // Watch the owner and subscribe before the first read so a service restart
+    // cannot leave an old "unlocked" value cached indefinitely.
+    let proxy = zbus::fdo::PropertiesProxy::builder(conn)
+        .destination("org.freedesktop.login1")
+        .path(path)
+        .build()
+        .await
+        .ok()?;
+    let mut owners = proxy.inner().receive_owner_changed().await.ok()?;
+    let mut changes = proxy.receive_properties_changed().await.ok()?;
+    let iface = "org.freedesktop.login1.Session";
+    loop {
+        let props = tokio::time::timeout(
+            Duration::from_secs(2),
+            proxy.get_all(iface.try_into().ok()?),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        let active = bool::try_from(props.get("Active")?).ok()?;
+        let locked = bool::try_from(props.get("LockedHint")?).ok()?;
+        tx.send(ServiceEvent::SessionUnlocked(active && !locked))
+            .await
+            .ok()?;
+        loop {
+            let change = tokio::select! {
+                biased;
+                _ = next_stream_item(&mut owners) => return None,
+                change = next_stream_item(&mut changes) => change?,
+            };
+            let args = change.args().ok()?;
+            if args.interface_name.as_str() == iface
+                && ["LockedHint", "Active"].iter().any(|key| {
+                    args.changed_properties.contains_key(key)
+                        || args.invalidated_properties.contains(key)
+                })
+            {
+                tx.send(ServiceEvent::SessionUnlocked(false)).await.ok()?;
+                break;
+            }
+        }
+    }
 }
 
 /// Abstraction over `org.freedesktop.login1.Manager::Inhibit` for testability.
@@ -108,6 +192,8 @@ impl InhibitBackend for ZbusLogindBackend {
 pub struct InhibitorManager<B> {
     backend: B,
     caffeine_fd: Option<OwnedFd>,
+    manual: bool,
+    profile: bool,
     caffeine_until: Option<Instant>,
     lid_awake_fd: Option<OwnedFd>,
 }
@@ -119,6 +205,8 @@ impl<B> InhibitorManager<B> {
         Self {
             backend,
             caffeine_fd: None,
+            manual: false,
+            profile: false,
             caffeine_until: None,
             lid_awake_fd: None,
         }
@@ -129,6 +217,7 @@ impl<B> InhibitorManager<B> {
     pub fn state(&self) -> InhibitorState {
         InhibitorState {
             caffeine: self.caffeine_fd.is_some(),
+            caffeine_profile_only: self.profile && !self.manual && self.caffeine_fd.is_some(),
             caffeine_until: self.caffeine_until,
             lid_awake: self.lid_awake_fd.is_some(),
         }
@@ -143,6 +232,17 @@ impl<B: InhibitBackend> InhibitorManager<B> {
         self.set_caffeine(self.caffeine_fd.is_none(), None).await
     }
 
+    /// A separate request sharing the idle lock. Never rewrite a pre-existing timer.
+    pub async fn profile_caffeine(&mut self, active: bool) -> Result<(), String> {
+        if active {
+            self.acquire_idle().await?;
+        } else if !self.manual {
+            self.caffeine_fd = None;
+        }
+        self.profile = active;
+        Ok(())
+    }
+
     /// Renew without briefly releasing a held lock. Failed acquisition never arms a timer.
     pub async fn set_caffeine(
         &mut self,
@@ -150,6 +250,8 @@ impl<B: InhibitBackend> InhibitorManager<B> {
         duration: Option<Duration>,
     ) -> Result<bool, String> {
         if !enabled {
+            self.manual = false;
+            self.profile = false;
             self.caffeine_fd = None;
             self.caffeine_until = None;
             return Ok(false);
@@ -161,6 +263,13 @@ impl<B: InhibitBackend> InhibitorManager<B> {
                     .ok_or("invalid caffeine duration")
             })
             .transpose()?;
+        self.acquire_idle().await?;
+        self.manual = true;
+        self.caffeine_until = until;
+        Ok(true)
+    }
+
+    async fn acquire_idle(&mut self) -> Result<(), String> {
         if self.caffeine_fd.is_none() {
             self.caffeine_fd = Some(
                 self.backend
@@ -168,13 +277,15 @@ impl<B: InhibitBackend> InhibitorManager<B> {
                     .await?,
             );
         }
-        self.caffeine_until = until;
-        Ok(true)
+        Ok(())
     }
 
     pub fn expire_caffeine(&mut self, now: Instant) -> bool {
         if self.caffeine_until.is_some_and(|end| end <= now) {
-            self.caffeine_fd = None;
+            self.manual = false;
+            if !self.profile {
+                self.caffeine_fd = None;
+            }
             self.caffeine_until = None;
             return true;
         }

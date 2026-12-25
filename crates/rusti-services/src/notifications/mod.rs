@@ -203,6 +203,8 @@ pub struct NotificationStore {
     rows: VecDeque<Row>,
     presenting: bool,
     manual_dnd: bool,
+    focus_started: Option<Instant>,
+    bypass_focus: bool,
     dnd_until: Option<Instant>,
     fullscreen: bool,
     bypass: bool,
@@ -341,8 +343,19 @@ impl NotificationStore {
         self.limit_toasts()
     }
 
+    // Explicit focus sessions can temporarily override a previous opt-out from automatic quiet.
+    fn sync_focus(&mut self, started: Option<Instant>) {
+        if self.focus_started != started {
+            self.focus_started = started;
+            self.bypass_focus = false;
+        }
+    }
+
     fn dnd(&self) -> bool {
-        self.presenting || self.manual_dnd || (self.fullscreen && !self.bypass)
+        self.presenting
+            || self.manual_dnd
+            || (self.fullscreen && !self.bypass)
+            || (self.focus_started.is_some() && !self.bypass_focus)
     }
 
     // Only hide toasts: freeing a slot must never bring back an older one.
@@ -384,6 +397,7 @@ impl NotificationStore {
                     .map(|d| Instant::now().checked_add(d).ok_or("invalid DND duration"))
                     .transpose()?;
                 self.manual_dnd = true;
+                self.bypass_focus = false;
                 self.bypass = false;
                 Ok(self.limit_toasts())
             }
@@ -392,6 +406,7 @@ impl NotificationStore {
                 // Toggle what the user sees, not the underlying manual flag.
                 self.manual_dnd = !self.dnd();
                 self.bypass = self.fullscreen;
+                self.bypass_focus = self.focus_started.is_some();
                 Ok(self.limit_toasts())
             }
             DismissGroup(keys) => {
@@ -535,6 +550,28 @@ impl NotificationStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_temporarily_supersedes_manual_automatic_quiet_override() {
+        let mut store = NotificationStore::default();
+        store.set_policy(true, BTreeSet::new());
+        store
+            .command(NotificationCommand::ToggleDnd)
+            .expect("allow");
+        let start = Instant::now();
+        store.sync_focus(Some(start));
+        assert!(store.dnd());
+        store.sync_focus(None);
+        assert!(!store.dnd());
+        store.sync_focus(Some(start));
+        store
+            .command(NotificationCommand::ToggleDnd)
+            .expect("allow");
+        store.sync_focus(Some(start));
+        assert!(!store.dnd());
+        store.sync_focus(Some(start + Duration::from_secs(1)));
+        assert!(store.dnd());
+    }
 
     #[test]
     fn presentation_never_replays_cards_or_overrides_manual_dnd() {

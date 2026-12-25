@@ -16,7 +16,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target/release"
-SHOTS = ROOT / "target/check-files"
+SHOTS = Path(os.environ.get("RUSTI_CHECK_SHOTS", ROOT / "target/check-files"))
 cc = runpy.run_path(str(ROOT / "scripts/check-control-center.py"))
 require, until, stop, peer, mask, keyboard, interrupted = (
     cc[key] for key in ("require", "until", "stop", "peer", "mask", "keyboard", "interrupted"))
@@ -38,6 +38,8 @@ with (work / "plocate.calls").open("a") as log:
     print(json.dumps(sys.argv[1:]), file=log)
 if (work / "hang").exists():
     time.sleep(60)
+if (work / "lag").exists():
+    time.sleep(.6)
 database = ["-d", "/nowhere/plocate.db"] if (work / "no-database").exists() else []
 if (work / "stall").exists():
     subprocess.run(["/usr/bin/plocate", *sys.argv[1:]])
@@ -70,6 +72,8 @@ def fixture(home):
     noise = [".private/report.txt", "code/.git/report", "code/target/report", "code/__pycache__/report.pyc"]
     noise += [f"code/node_modules/{i:04}/report" for i in range(2500)]
     extra = ["--help me.txt", """it's "$(touch pwned)" *.txt""", "it's another.txt", "alphabet.txt", "alpine.txt"]
+    extra += ["Dokumente/Archiv", "Dokumente/Projektplan.pdf", "Notizen/Projektideen.md", "Dokumente/Projektbudget.ods",
+              ".private/Projektplan", "code/target/Projektplan", "Dokumente/Projektarchiv.zip"]
     deep = "clients/Example & Partners/2026/planning/third quarter/drafts"
     extra += [f"{deep}/quarterly figures with a very long descriptive file name.xlsx", "music/quarterly.ogg",
               "pictures/quarterly.png", "quarterly.tar.gz", "quarterly.desktop", "films/quarterly.mkv"]
@@ -89,12 +93,19 @@ def check(work, cleanup):
         (work / name).mkdir(mode=0o700, parents=True)
     rt, cfg, home = work / "rt", work / "config/rusti", work / "home"
     ranked = fixture(home)
+    (home / "Notizen/Projektideen.md").write_text("privatebody")
+    apps = work / "data/applications"
+    apps.mkdir()
+    (apps / "studio.desktop").write_text("[Desktop Entry]\nType=Application\nName=Projektstudio\n"
+                                         "Exec=/usr/bin/true\nIcon=accessories-text-editor-symbolic\n")
+    (apps / "archive.desktop").write_text("[Desktop Entry]\nType=Application\nName=Archiv Studio\nExec=/usr/bin/true\n")
     database = work / "plocate.db"
     sp.run(["/usr/bin/updatedb", "-l", "0", "-o", database, "-U", home, "--prunepaths", "", "--prunenames", "",
             "--prunefs", "", "--prune-bind-mounts", "no"], check=True, timeout=20)
     (home / "gone/report.txt").unlink()
 
-    for name, text in (("plocate", PLOCATE), ("gio", GIO), ("app", APP),
+    for name, text in (("rusti-desk", '#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/../desk-args"\n'),
+                       ("plocate", PLOCATE), ("gio", GIO), ("app", APP),
                        ("wl-copy", '#!/bin/sh\nexec /usr/bin/cat > "$HOME/../copied"\n'),
                        ("pactl", "#!/bin/sh\nexit 1\n")):
         (work / "bin" / name).write_text(text)
@@ -112,7 +123,10 @@ def check(work, cleanup):
         return "[[launcher.projects]]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in fields.items())
 
     base = "[animations]\nenabled = false\n[launcher]\n"
-    entries = "".join([projects("Plain", ["app", "plain"]),
+    base = '[appearance]\nprofile = "ink"\n' + base + f'note_dirs = ["{home}/Notizen"]\n'
+    entries = "".join([projects("Projektatlas", ["app", "atlas"], workspace="atlas"),
+                       projects("Archiv Projekt", ["app", "archive"], workspace="archive"),
+                       projects("Plain", ["app", "plain"]),
                        projects("Demo", ["app", "one", literal], workspace="demo", apps=[["app", "two", "a b"], ["app", "slow"]]),
                        projects("Later", ["app", "slow-start"], workspace="later"),
                        projects("Second", ["app", "slow-second"], workspace="second"),
@@ -121,6 +135,7 @@ def check(work, cleanup):
     config.write_text(base + entries)
     (cfg / "theme.toml").write_bytes((ROOT / "config/theme.toml").read_bytes())
     style = (ROOT / "config/style.css").read_text()
+    style += "\n" + (ROOT / "config/ink-evolution.css").read_text()
     marker = f"\n.rusti-launcher button.result.chosen.chosen {{ background: rgb{CHOSEN}; transition: none; }}\n"
     (cfg / "style.css").write_text(style + marker)
 
@@ -351,6 +366,57 @@ scale = 1.0
         (work / "hang").unlink()
         print("Files: typing, closing and switching sources leave no plocate behind: OK")
 
+        # Default launcher, using only private fixtures. Verify the dispatched target.
+        for mode, typo in [("apps", "projekplan"), ("apps", "prjoektplan"), ("files", "projetkplan")]:
+            show(mode)
+            write(typo)
+            until(chosen, "corrected file name")
+            time.sleep(.5)
+            require(copy() == str(home / "Dokumente/Projektplan.pdf"), "wrong correction")
+        show("apps")
+        write("projekplan.pdf")
+        until(chosen, "corrected stem with literal suffix")
+        key(ENTER)
+        closed()
+        until(lambda: calls("gio")[-1] == ["open", str(home / "Dokumente/Projektplan.pdf")], "corrected PDF")
+        show("apps")
+        write("12*3")
+        until(chosen, "calculator")
+        require((work / "copied").exists(), "missing clipboard fixture")
+        key(ENTER)
+        closed()
+        require((work / "copied").read_bytes() == b"36", "calculation not copied")
+        for text in ("privatebody", "a alphabet", "suspend"):
+            show("apps")
+            write(text)
+            time.sleep(.6)
+            require(not chosen(), "unexpected universal hit")
+            close()
+        show("apps")
+        write("projektideen")
+        until(chosen, "note title")
+        time.sleep(.4)
+        key(ENTER)
+        until(lambda: calls("gio")[-1] == ["open", str(home / "Notizen/Projektideen.md")], "note open")
+        closed()
+        (work / "hang").touch()
+        show("apps")
+        write("alph")
+        until(running, "universal search")
+        write("abet")
+        (work / "hang").unlink()
+        write(".txt")
+        until(chosen, "replacement file query")
+        require(copy() == str(home / "alphabet.txt"), "stale universal hit")
+        show("apps")
+        write("projekt")
+        until(chosen, "mixed results")
+        time.sleep(.5)
+        key(DOWN)
+        time.sleep(.2)
+        close()
+        print("Universal: filename corrections, calculator, privacy, app scope, titles and cancellation: OK")
+
         # Workspaces
         def launch(name):
             show("projects")
@@ -366,6 +432,51 @@ scale = 1.0
         def focused():
             return next(ws["name"] for ws in umbriel("workspaces") if ws["focused"])
 
+        # No stale click may even switch workspaces. Include hidden command
+        # arguments, not just the executable names displayed by Desk.
+        import hashlib
+        def stamp(name, ws, command, apps):
+            raw = json.dumps(["rusti-space-v1", ws, name, str(project), command, apps],
+                             ensure_ascii=False, separators=(",",":")).encode()
+            return hashlib.sha256(raw).hexdigest()
+        before = focused()
+        def reject(*args):
+            result = sp.run([BIN / "rustictl", "open-space", *args], env=env, cwd=work,
+                            stdin=sp.DEVNULL, capture_output=True, timeout=6)
+            require(result.returncode and (b"ambiguous" in result.stderr or b"changed" in result.stderr)
+                    and not calls("app") and before == focused(), "changed project was not rejected")
+        expected = stamp("Demo","demo",["app","one",literal],[["app","two","a b"],["app","slow"]])
+        saved = config.read_text()
+        changed = saved.replace('"a b"', '"edited"')
+        require(saved != changed, "missing edit fixture")
+        config.write_text(changed)
+        reject("--expect", expected, "--", "demo")
+        reload()
+        reject("--expect", expected, "--", "demo")
+        config.write_text(saved)
+        reload()
+        preset = work / "state/rusti/desk-projects.json"
+        preset.parent.mkdir(mode=0o700,exist_ok=True)
+        preset.write_text(json.dumps([["demo",str(project),["Terminal"]]]))
+        preset.chmod(0o600)
+        reject("--expect", expected, "--", "demo")
+        reject("--","demo")
+        preset.unlink()
+        print("Spaces: stale arguments before and after reload, duplicate source, no switch or launch: OK")
+
+        bad = sp.run([BIN / "rustictl", "open-space", "--", "dem"], env=env, cwd=work,
+                     stdin=sp.DEVNULL, capture_output=True, timeout=5)
+        require(bad.returncode and b"ambiguous space" in bad.stderr and not calls("app"),
+                "unknown selector must fail closed")
+        show("projects")
+        write("demo")
+        until(chosen, "project context")
+        time.sleep(.2)
+        key(23, True)  # Ctrl+I
+        closed()
+        until((work / "desk-args").exists, "space details")
+        require((work / "desk-args").read_text() == "--space=demo\n", "wrong project context")
+        require(not calls("app"), "inspecting a space started applications")
         launch("plain")
         closed()
         until(lambda: placed() == {"plain": "1"}, "plain project on the current workspace")
@@ -381,8 +492,7 @@ scale = 1.0
         (work / "release").touch()  # the slow window maps after the user has left
         until(lambda: placed() == {"plain": placed()["plain"], "one": "demo", "two": "demo", "slow": "demo"},
               "all windows on the project workspace")
-        launch("demo")
-        closed()
+        run(BIN / "rustictl", "open-space", "--", "demo")
         until(lambda: focused() == "demo", "switch to the open project")
         time.sleep(.4)
         require(len(calls("app")) == 4, "open project started again")
@@ -390,8 +500,7 @@ scale = 1.0
         launch("later")
         closed()
         until(lambda: len(calls("app")) == 5, "slow project")
-        launch("second")
-        closed()
+        run(BIN / "rustictl", "open-space", "--", "second")
         until(lambda: len(calls("app")) == 6, "second slow project")
         launch("later")  # still opening, although it is not the latest launch
         closed()
@@ -413,6 +522,58 @@ scale = 1.0
         close()
         print("Projects: start on the named workspace, switch only when open, partial failure: OK")
 
+        show("apps")
+        write("slow-second")
+        time.sleep(.5)
+        key(ENTER)
+        closed()
+        until(lambda: focused() == "second", "window focus by app ID in combined results")
+        (cfg / "style.css").write_text(style + marker)
+        reload()
+        (work / "lag").touch()
+        show("apps")
+        write("archiv")
+        until(chosen, "app before late files")
+        key(DOWN)  # second hit is the project, now an exact file will move ahead
+        until(running, "delayed file")
+        until(lambda: not running(), "file delivery")
+        time.sleep(.25)
+        key(ENTER)
+        closed()
+        until(lambda: placed().get("archive") == "archive", "project selection across delayed file result")
+        (work / "lag").unlink()
+        (cfg / "style.css").write_text(style)
+        reload()
+        print("Universal: real window focus and selection stability with a delayed exact match: OK")
+
+        # Start two requests while both windows are deliberately held back.
+        race = projects("Race",["app","slow-a"], workspace="race",apps=[["app","slow-b"]])
+        config.write_text(saved+race)
+        reload()
+        (work / "release").unlink()
+        baseline = len(calls("app"))
+        args = [BIN / "rustictl", "open-space","--expect",
+                stamp("Race","race",["app","slow-a"],[["app","slow-b"]]),"--","race"]
+        children = [sp.Popen(args, env=env, cwd=work, stdin=sp.DEVNULL,
+                             stdout=sp.PIPE, stderr=sp.PIPE) for _ in range(2)]
+        answers = [child.communicate(timeout=6) for child in children]
+        require(any(child.returncode==0 for child in children) and
+                all(child.returncode==0 or b"in use" in err or b"already starting" in err
+                    for child,(_,err) in zip(children,answers)), "unexpected concurrent reply")
+        until(lambda:len(calls("app"))>=baseline+2, "concurrent requests")
+        run(*args)
+        time.sleep(.4)
+        require(sorted(x[1] for x in calls("app")[baseline:]) == ["slow-a","slow-b"],
+                "duplicate application before mapping")
+        (work / "release").touch()
+        until(lambda:all(placed().get(app)=="race" for app in ("slow-a","slow-b")), "race windows")
+        run(*args)
+        time.sleep(.3)
+        require(len(calls("app"))==baseline+2, "duplicate application on resume")
+        config.write_text(saved)
+        reload()
+        print("Spaces: two concurrent opens, delayed windows, two retries, exactly one launch per app: OK")
+
         # Messages and the default look, for the reviewer.
         def message(name, query="report", searches=1):
             total = len(calls("plocate")) + searches
@@ -420,6 +581,13 @@ scale = 1.0
             write(query)
             until(lambda: len(calls("plocate")) >= total and not running(), name)
             time.sleep(.3)
+            shot(name)
+            close()
+
+        for text, name in [("projekt", "universelle-suche"), ("projekplan", "tippfehler")]:
+            show("apps")
+            write(text)
+            time.sleep(.8)
             shot(name)
             close()
 
@@ -455,7 +623,7 @@ scale = 1.0
     show_status = run(BIN / "rustictl", "status", "--json")
     state = b"".join(p.read_bytes() for p in (work / "state").rglob("*") if p.is_file())
     for source in (show_status, state, (work / "rustid.log").read_bytes(), (work / "umbriel.log").read_bytes()):
-        for private in (b"report", b"alphabet", b"zzyzx", b"quarterly", b".private", b"help me"):
+        for private in (b"report", b"alphabet", b"zzyzx", b"quarterly", b".private", b"help me", b"privatebody", b"projekplan", b"prjoektplan"):
             require(private not in source, "file name or query leaked")
     run(BIN / "rustictl", "quit")
     require(daemon.wait(timeout=5) == 0, "unclean rustid shutdown")

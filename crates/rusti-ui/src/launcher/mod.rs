@@ -8,9 +8,11 @@ pub mod model;
 pub mod notes;
 pub mod providers;
 pub mod rotation;
+mod search;
 pub mod sources;
 mod widgets;
 mod workspace;
+use crate::dock::previews::Previews;
 use crate::{DesktopIndex, bar::UiAction, popup::PopupBackdrop};
 use backend::Usage;
 use folders::Action;
@@ -68,6 +70,8 @@ pub(crate) struct Launcher {
     activating: Rc<Cell<bool>>,
     runtime: Handle,
     client: Option<UmbrielClient>,
+    previews: Rc<Previews>,
+    config_file: PathBuf,
     ui_action_tx: async_channel::Sender<UiAction>,
     on_wallpaper_start: StartHook,
     agents: Rc<RefCell<agents::Source>>,
@@ -78,6 +82,8 @@ impl Launcher {
         backdrop: PopupBackdrop,
         runtime: Handle,
         client: Option<UmbrielClient>,
+        previews: Rc<Previews>,
+        config_file: PathBuf,
         ui_action_tx: async_channel::Sender<UiAction>,
     ) -> Self {
         let slot = Rc::new(Slot::default());
@@ -95,6 +101,8 @@ impl Launcher {
             activating: Rc::default(),
             runtime,
             client,
+            previews,
+            config_file,
             ui_action_tx,
             on_wallpaper_start: Rc::default(),
             agents: Rc::default(),
@@ -110,6 +118,14 @@ impl Launcher {
     /// Also called on the minute tick, to keep the ages in an open list current.
     pub fn refresh_agents(&self) {
         let p = self.slot.borrow().clone();
+        if let Some(p) = p.as_ref().filter(|p| p.mode.get() == Mode::Projects) {
+            p.update_project_count();
+        }
+        if let Some(p) = &p
+            && p.is_combined()
+        {
+            p.merge_results();
+        }
         if let Some(p) = p.filter(|p| p.mode.get() == Mode::Agents) {
             let current = p.selected();
             p.load_agents();
@@ -140,9 +156,51 @@ impl Launcher {
             *p.windows.borrow_mut() = WindowSource(windows, index).items();
             if p.mode.get() == Mode::Windows {
                 p.filter(current.as_ref());
+            } else if p.is_combined() {
+                p.merge_results();
             }
         }
     }
+    /// Desk submits a workspace name and a revision. Resolve commands here using the same
+    /// allowlist, launch guard and recent-launch cache as the project picker.
+    pub fn open_space(
+        &self,
+        name: &str,
+        expected: Option<&str>,
+        config: &LauncherConfig,
+        answer: impl FnOnce(backend::Result<()>) + 'static,
+    ) {
+        if self.busy() || self.mode().is_some() {
+            return answer(Err("Launcher in use"));
+        }
+        let rows = workspace::projects(config);
+        let Some(item) = workspace::unique_project(&rows, name) else {
+            return answer(Err("Unknown or ambiguous space"));
+        };
+        let check = match workspace::Revision::new(item, &self.config_file, expected) {
+            Ok(check) => check,
+            Err(error) => return answer(Err(error)),
+        };
+        let busy = self.activating.clone();
+        busy.set(true);
+        let worker = self.runtime.spawn(workspace::open(
+            item.target.clone(),
+            None,
+            self.client.clone(),
+            Some(check),
+        ));
+        glib::MainContext::default().spawn_local(async move {
+            let result = match worker.await {
+                Ok(Ok(None)) => Ok(()),
+                Ok(Ok(Some(_))) => Err("Some project applications could not start"),
+                Ok(Err(err)) => Err(err),
+                Err(_) => Err("Space unavailable"),
+            };
+            busy.set(false);
+            answer(result);
+        });
+    }
+
     pub fn toggle(
         &self,
         mode: Mode,
@@ -164,7 +222,6 @@ impl Launcher {
             }
         }
         let emoji = sources::emoji_items();
-        let projects = Vec::new();
         let actions = sources::system_action_items();
         let p = Rc::new(Palette {
             ui: Widgets::new(&self.app, mon),
@@ -172,6 +229,9 @@ impl Launcher {
             backdrop: self.backdrop.clone(),
             runtime: self.runtime.clone(),
             client: self.client.clone(),
+            previews: self.previews.clone(),
+            live: RefCell::default(),
+            config_file: self.config_file.clone(),
             ui_action_tx: self.ui_action_tx.clone(),
             on_wallpaper_start: Rc::clone(&self.on_wallpaper_start),
             agents: Rc::clone(&self.agents),
@@ -185,9 +245,14 @@ impl Launcher {
             config,
             usage,
             apps,
+            apps_only: Cell::default(),
+            combined: RefCell::default(),
+            titles: RefCell::default(),
+            navigated: Cell::default(),
+            waiting: Cell::default(),
             windows: RefCell::new(WindowSource(windows, index).items()),
             emoji,
-            projects: RefCell::new(projects),
+            projects: RefCell::default(),
             actions,
             slow: RefCell::default(),
             mode: Cell::new(mode),
@@ -243,6 +308,8 @@ struct Palette {
     backdrop: PopupBackdrop,
     runtime: Handle,
     client: Option<UmbrielClient>,
+    previews: Rc<Previews>,
+    config_file: PathBuf,
     ui_action_tx: async_channel::Sender<UiAction>,
     on_wallpaper_start: StartHook,
     agents: Rc<RefCell<agents::Source>>,
@@ -256,6 +323,11 @@ struct Palette {
     attention: Cell<bool>,
     usage: Usage,
     apps: Vec<Item>,
+    apps_only: Cell<bool>,
+    combined: RefCell<Vec<Item>>,
+    titles: RefCell<Vec<Item>>,
+    navigated: Cell<bool>,
+    waiting: Cell<u8>,
     windows: RefCell<Vec<Item>>,
     emoji: Vec<Item>,
     projects: RefCell<Vec<Item>>,
@@ -271,6 +343,7 @@ struct Palette {
     search: RefCell<SearchCoordinator>,
     note_search: Job,
     preview: Job,
+    live: RefCell<Option<(String, gtk4::Overlay)>>,
     activating: Rc<Cell<bool>>,
     feedback: Cell<bool>,
     open: Cell<bool>,
@@ -340,12 +413,13 @@ impl Palette {
         self.note_search.cancel();
         self.search.borrow_mut().dismiss();
         self.preview.cancel();
+        self.live_window(None);
         self.slow.borrow_mut().clear();
         self.hits.borrow_mut().clear();
         if self.mode.get() == Mode::Clipboard {
             self.ui.clear_preview();
             for row in &self.ui.rows {
-                row.update(None, false, false);
+                row.update(None, false, false, false);
             }
         }
         self.ui.text.set_label("");
@@ -355,6 +429,21 @@ impl Palette {
         self.backdrop.dismiss(self.ui.window.clone());
     }
     fn connect(self: &Rc<Self>) {
+        // The compositor takes keyboard focus away on lock, even with lockers
+        // that do not report a login1 LockedHint.
+        let weak = Rc::downgrade(self);
+        self.ui.window.connect_is_active_notify(move |win| {
+            if let Some(p) = weak
+                .upgrade()
+                .filter(|p| p.open.get() && p.mode.get() == Mode::Windows)
+            {
+                if win.is_active() {
+                    p.render();
+                } else {
+                    p.live_window(None);
+                }
+            }
+        });
         let weak = Rc::downgrade(self);
         self.ui.esc.connect_clicked(move |_| {
             if let Some(p) = weak.upgrade() {
@@ -397,6 +486,18 @@ impl Palette {
                 }
             });
         }
+        let weak = Rc::downgrade(self);
+        self.ui.space.connect_clicked(move |_| {
+            if let Some(p) = weak.upgrade() {
+                p.inspect_space();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.ui.open.connect_clicked(move |_| {
+            if let Some(p) = weak.upgrade() {
+                p.activate()
+            }
+        });
         for (i, row) in self.ui.rows.iter().enumerate() {
             let weak = Rc::downgrade(self);
             row.button.connect_clicked(move |_| {
@@ -430,6 +531,8 @@ impl Palette {
             }
             let q = entry.text();
             if model::prefix(&q).is_some() {
+                p.search.borrow_mut().switch_source(p.mode.get());
+                p.note_search.cancel();
                 // set_text is irreversible in GTK; finish the current edit first.
                 let weak = Rc::downgrade(&p);
                 glib::idle_add_local_once(move || {
@@ -439,10 +542,13 @@ impl Palette {
                     {
                         let current = p.ui.entry.text();
                         if let Some((mode, rest)) = model::prefix(&current) {
-                            p.switch(mode, rest);
+                            p.apps_only.set(mode == Mode::Apps);
+                            p.show(mode, rest, false, None);
                         }
                     }
                 });
+            } else if p.mode.get() == Mode::Apps {
+                p.start_combined(&q);
             } else if p.mode.get() == Mode::Calc {
                 p.start_calc_search(&q);
             } else if p.mode.get() == Mode::Notes {
@@ -469,12 +575,16 @@ impl Palette {
                 p.folder_action(action);
                 return glib::Propagation::Stop;
             }
-            if ctrl && p.mode.get() == Mode::Files && p.file_key(key) {
+            if ctrl
+                && (p.mode.get() == Mode::Files
+                    || p.is_combined() && matches!(p.selected(), Some(Target::File(_))))
+                && p.file_key(key)
+            {
                 return glib::Propagation::Stop;
             }
             if ctrl {
                 match key {
-                    key if p.mode.get() == Mode::Projects
+                    key if matches!(p.selected(), Some(Target::Project { .. }))
                         && key.to_unicode().is_some_and(|c| matches!(c, '1'..='9')) =>
                     {
                         if !p.activating.get()
@@ -483,6 +593,10 @@ impl Palette {
                         {
                             p.launch_project(&target, Some(i as usize - 1));
                         }
+                        return glib::Propagation::Stop;
+                    }
+                    Key::i | Key::I if matches!(p.selected(), Some(Target::Project {ref workspace,..}) if !workspace.is_empty()) => {
+                        p.inspect_space();
                         return glib::Propagation::Stop;
                     }
                     Key::g | Key::G if p.mode.get() == Mode::Agents => {
@@ -645,7 +759,89 @@ impl Palette {
         }
     }
     fn switch(self: &Rc<Self>, mode: Mode, query: &str) {
+        self.apps_only.set(false);
         self.show(mode, query, false, None);
+    }
+    fn is_combined(&self) -> bool {
+        self.mode.get() == Mode::Apps
+            && !self.apps_only.get()
+            && !self.ui.entry.text().trim().is_empty()
+    }
+
+    /// Keep a deliberate selection stable as slower sources arrive. Before the
+    /// first navigation the best match can still replace the first row.
+    fn merge_results(self: &Rc<Self>) {
+        if !self.is_combined() || !self.open.get() {
+            return;
+        }
+        let keep = if self.navigated.get() {
+            self.selected()
+        } else {
+            None
+        };
+        let text = self.ui.entry.text();
+        let agents = self.agents.borrow().items(false);
+        let rows = search::combined(
+            &text,
+            self.apps
+                .iter()
+                .chain(self.projects.borrow().iter())
+                .chain(self.windows.borrow().iter())
+                .chain(&agents)
+                .chain(&self.actions)
+                .chain(self.titles.borrow().iter())
+                .chain(self.slow.borrow().iter()),
+            search::calculation(&text).as_ref(),
+        );
+        self.combined.replace(rows);
+        self.message.set(if self.waiting.get() > 0 {
+            "Suche läuft …"
+        } else if self.partial.get() {
+            "Keine Treffer in den verfügbaren Quellen"
+        } else {
+            "Keine Treffer"
+        });
+        self.filter(keep.as_ref());
+    }
+
+    fn start_combined(self: &Rc<Self>, query: &str) {
+        self.search.borrow_mut().switch_source(Mode::Apps);
+        self.note_search.cancel();
+        self.slow.borrow_mut().clear();
+        self.titles.borrow_mut().clear();
+        self.combined.borrow_mut().clear();
+        self.navigated.set(false);
+        self.partial.set(false);
+        self.waiting.set(0);
+        if !self.is_combined() {
+            self.message.set("Keine Treffer");
+            self.filter(None);
+            return;
+        }
+        // Only ordinary names reach the file index. Clipboard and note bodies
+        // remain exclusive to their own tabs.
+        if let Some(words) = search::file_words(query) {
+            self.waiting.set(1);
+            self.run_search(
+                files::search(words, self.config.file_dirs.clone(), false, true),
+                |p, result| {
+                    match result {
+                        Ok(found) => {
+                            p.partial.set(p.partial.get() || found.partial);
+                            p.slow.replace(found.items);
+                        }
+                        Err(_) => p.partial.set(true),
+                    }
+                    p.waiting.set(p.waiting.get().saturating_sub(1));
+                    p.merge_results();
+                },
+            );
+        }
+        if !self.config.note_dirs.is_empty() && query.trim().chars().count() >= 3 {
+            self.waiting.set(self.waiting.get() + 1);
+            self.start_note_search(query);
+        }
+        self.merge_results();
     }
     fn start_note_search(self: &Rc<Self>, query: &str) {
         if !self.open.get() {
@@ -659,9 +855,12 @@ impl Palette {
             self.filter(None);
             return;
         }
-        self.slow.borrow_mut().clear();
-        self.message.set("Searching notes…");
-        self.filter(None);
+        let titles_only = self.is_combined();
+        if !titles_only {
+            self.slow.borrow_mut().clear();
+            self.message.set("Searching notes…");
+            self.filter(None);
+        }
 
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -671,13 +870,31 @@ impl Palette {
             |p| &p.note_search,
             Some(cancel),
             async move {
+                if titles_only {
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                }
                 tokio::task::spawn_blocking(move || {
-                    notes::search_notes(&note_dirs, &query_owned, &worker_cancel)
+                    if titles_only {
+                        notes::search_titles(&note_dirs, &query_owned, &worker_cancel)
+                    } else {
+                        notes::search_notes(&note_dirs, &query_owned, &worker_cancel)
+                    }
                 })
                 .await
                 .map_err(|_| "Note search unavailable")
             },
-            |p, result| {
+            move |p, result| {
+                if titles_only {
+                    if let Ok(NoteSearchOutcome::Completed { items, stats }) = result {
+                        p.titles.replace(items);
+                        p.partial.set(p.partial.get() || stats.truncated);
+                    } else {
+                        p.partial.set(true);
+                    }
+                    p.waiting.set(p.waiting.get().saturating_sub(1));
+                    p.merge_results();
+                    return;
+                }
                 match result {
                     Ok(NoteSearchOutcome::Completed { items, .. }) => {
                         let empty = items.is_empty();
@@ -724,6 +941,7 @@ impl Palette {
                 words,
                 self.config.file_dirs.clone(),
                 self.config.file_hidden,
+                false,
             ),
             |p, result| {
                 match result {
@@ -815,10 +1033,8 @@ impl Palette {
         }
         self.feedback.set(false);
         self.logout_armed.set(false);
-        if mode == Mode::Projects {
-            let mut rows = sources::project_items(&self.config.projects);
-            rows.extend(workspace::presets());
-            self.projects.replace(rows);
+        if matches!(mode, Mode::Apps | Mode::Projects) {
+            self.projects.replace(workspace::projects(&self.config));
         }
         if mode != Mode::Agents {
             self.attention.set(false);
@@ -833,6 +1049,9 @@ impl Palette {
         let favorites_only = mode == Mode::Wallpaper && !browsing && self.favorites_only.get();
         self.changing.set(true);
         self.ui.source(self.index(), browsing, favorites_only);
+        if mode == Mode::Apps {
+            self.ui.app_scope(self.apps_only.get());
+        }
         self.ui
             .entry
             .set_max_length(if browsing { 4097 } else { 256 });
@@ -849,6 +1068,12 @@ impl Palette {
                 "No results"
             },
         );
+        self.combined.borrow_mut().clear();
+        self.titles.borrow_mut().clear();
+        if mode == Mode::Apps {
+            self.start_combined(query);
+            return;
+        }
         if mode == Mode::Agents {
             self.load_agents();
         }
@@ -918,6 +1143,7 @@ impl Palette {
     }
     fn items<R>(&self, f: impl FnOnce(&[Item]) -> R) -> R {
         match self.mode.get() {
+            Mode::Apps if self.is_combined() => f(&self.combined.borrow()),
             Mode::Apps => f(&self.apps),
             Mode::Windows => f(&self.windows.borrow()),
             Mode::Emoji => f(&self.emoji),
@@ -961,6 +1187,7 @@ impl Palette {
     fn filter(self: &Rc<Self>, keep: Option<&Target>) {
         self.items(|rows| {
             let mut hits = if self.browsing.get()
+                || self.is_combined()
                 || matches!(self.mode.get(), Mode::Calc | Mode::Notes | Mode::Files)
             {
                 (0..rows.len()).collect()
@@ -1003,21 +1230,85 @@ impl Palette {
         if n > 0 && !self.activating.get() {
             self.feedback.set(false);
             let next = model::step_cursor(self.cursor.get(), n, delta, wrap);
+            self.navigated.set(true);
             self.cursor.set(next);
             self.render();
         }
+    }
+    // Do not restart the session for title/focus events on the same window.
+    fn live_window(&self, id: Option<String>) {
+        let mut current = self.live.borrow_mut();
+        if let Some((old, _)) = current.as_ref()
+            && Some(old) == id.as_ref()
+        {
+            return;
+        }
+        if let Some((_, panel)) = current.take() {
+            self.ui.preview.remove(&panel);
+        }
+        if let Some(id) = id {
+            let width = self.ui.preview.width_request();
+            let panel = self.previews.panel(&id, (width, width * 9 / 16));
+            self.ui.preview.prepend(&panel);
+            *current = Some((id, panel));
+        }
+    }
+
+    fn update_project_count(&self) {
+        let Some(Target::Project { workspace, .. }) = self.selected() else {
+            return;
+        };
+        let src = self.agents.borrow();
+        let field = &self.ui.fields[4];
+        let count = src
+            .list
+            .agents
+            .iter()
+            .filter(|a| !a.helper && !a.space.is_empty() && a.space == workspace)
+            .count();
+        field.set_visible(src.list.online && count > 0);
+        field.set_text(&format!("Herdr  ·  {count} in same-name group"));
     }
     fn render(self: &Rc<Self>) {
         let hits = self.hits.borrow();
         let cursor = self.cursor.get();
         let favorites_only =
             self.mode.get() == Mode::Wallpaper && !self.browsing.get() && self.favorites_only.get();
-        let split = !self.browsing.get()
-            && matches!(
-                self.mode.get(),
-                Mode::Wallpaper | Mode::Clipboard | Mode::Notes
-            )
-            && !hits.is_empty();
+        let project = matches!(self.selected(), Some(Target::Project { .. }));
+        self.ui.open.set_sensitive(!hits.is_empty());
+        if matches!(self.mode.get(), Mode::Projects | Mode::Apps) {
+            self.ui.action.set_text(match self.selected() {
+                Some(Target::Project { .. } | Target::Note { .. } | Target::File(_)) => "Öffnen",
+                Some(Target::Agent(_)) => "Anzeigen",
+                Some(Target::Window(_)) => "Wechseln",
+                Some(Target::System(_)) => "Ausführen",
+                Some(Target::CopyText(_)) => "Kopieren",
+                _ => "Starten",
+            });
+            self.ui
+                .file_shortcuts(matches!(self.selected(), Some(Target::File(_))));
+        }
+        let live = match self.selected() {
+            Some(Target::Window(id))
+                if self.mode.get() == Mode::Windows
+                    && self.ui.window.is_active()
+                    && self.previews.allowed() =>
+            {
+                Some(id)
+            }
+            _ => None,
+        };
+        let split = project
+            || live.is_some()
+            || !self.browsing.get()
+                && matches!(
+                    self.mode.get(),
+                    Mode::Wallpaper | Mode::Clipboard | Mode::Notes | Mode::Projects
+                )
+                && !hits.is_empty();
+        self.live_window(live);
+        self.ui.project.set_visible(project);
+        self.ui.text.set_visible(!project);
         self.ui.preview.set_visible(split);
         self.ui.empty.set_visible(hits.is_empty());
         self.ui.empty.set_label(
@@ -1051,17 +1342,30 @@ impl Palette {
                         " · All · Ctrl+G"
                     });
                 }
-                if self.mode.get() == Mode::Projects
-                    && let Some(Target::Project { apps, .. }) = self.selected()
-                {
+                if let Some(Target::Project { apps, .. }) = self.selected() {
                     if apps.is_empty() {
-                        status.push_str(" · Reopen · Ctrl+1");
+                        status.push_str(" · Ctrl+1");
                     } else {
-                        status.push_str(&format!(" · Reopen app · Ctrl+1–{}", apps.len() + 1));
+                        status.push_str(&format!(" · Ctrl+1–{}", apps.len() + 1));
                     }
                 }
-                if self.partial.get() {
-                    status.push_str(" · partial");
+                if matches!(
+                    self.mode.get(),
+                    Mode::Apps
+                        | Mode::Windows
+                        | Mode::Projects
+                        | Mode::Files
+                        | Mode::Notes
+                        | Mode::Agents
+                ) && let Some(&idx) = hits.get(cursor)
+                    && self.items(|rows| search::corrected(&self.ui.entry.text(), &rows[idx]))
+                {
+                    status.push_str(" · Ähnlicher Treffer");
+                }
+                if self.is_combined() && self.waiting.get() > 0 {
+                    status.push_str(" · Suche läuft …");
+                } else if self.partial.get() {
+                    status.push_str(" · unvollständig");
                 }
                 let dir = &self.active.borrow().wallpaper_dir;
                 let has_dir = self.mode.get() == Mode::Wallpaper
@@ -1088,7 +1392,12 @@ impl Palette {
         let preview_payload = self.items(|items| {
             for (i, row) in self.ui.rows.iter().enumerate() {
                 let idx = self.offset() + i;
-                row.update(hits.get(idx).map(|&j| &items[j]), idx == cursor, split);
+                row.update(
+                    hits.get(idx).map(|&j| &items[j]),
+                    idx == cursor,
+                    split,
+                    self.is_combined(),
+                );
             }
             if !split {
                 return None;
@@ -1106,6 +1415,64 @@ impl Palette {
             Some((label, wallpaper_path))
         });
         drop(hits);
+        if let Some(Target::Project {
+            path,
+            workspace,
+            apps,
+            ..
+        }) = self.selected()
+        {
+            let f = &self.ui.fields;
+            f[0].set_text(&preview_payload.map(|(title, _)| title).unwrap_or_default());
+            let dir = path.to_string_lossy();
+            if let Ok(relative) = path.strip_prefix(glib::home_dir()) {
+                f[1].set_text(&format!("~/{}", relative.display()));
+            } else {
+                f[1].set_text(&dir);
+            }
+            f[1].set_tooltip_text(Some(&dir));
+            f[1].set_visible(!dir.is_empty());
+            f[2].set_visible(false);
+            f[2].set_text("");
+            f[3].set_text(&format!(
+                "Arbeitsbereich  ·  {}",
+                if workspace.is_empty() {
+                    "Aktuell"
+                } else {
+                    &workspace
+                }
+            ));
+            self.ui.space.set_visible(!workspace.is_empty());
+            self.update_project_count();
+            let n = apps.len() + 1;
+            f[5].set_text(&format!(
+                "{} {} konfiguriert",
+                n,
+                if n == 1 { "App" } else { "Apps" }
+            ));
+            if !dir.is_empty() {
+                self.work(
+                    |p| &p.preview,
+                    async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+                        tokio::time::timeout(
+                            std::time::Duration::from_millis(750),
+                            tokio::task::spawn_blocking(move || workspace::branch(&path)),
+                        )
+                        .await
+                        .map_err(|_| "Unavailable")?
+                        .map_err(|_| "Unavailable")
+                    },
+                    |p, res| {
+                        if let Ok(Some(branch)) = res {
+                            p.ui.fields[2].set_text(&format!("Git  ·  {branch}"));
+                            p.ui.fields[2].set_visible(true);
+                        }
+                    },
+                );
+            }
+            return;
+        }
         if self.mode.get() == Mode::Clipboard {
             let selected = self.selected();
             self.ui
@@ -1152,34 +1519,57 @@ impl Palette {
                     },
                 );
             } else {
-                self.ui.text.set_lines(8);
+                self.ui.text.set_lines(if self.mode.get() == Mode::Windows {
+                    2
+                } else {
+                    8
+                });
             }
         }
     }
+    fn inspect_space(self: &Rc<Self>) {
+        let Some(Target::Project { workspace, .. }) = self.selected() else {
+            return;
+        };
+        if self.activating.get() || workspace.is_empty() {
+            return;
+        }
+        self.run_action(
+            async move {
+                let mut child = tokio::process::Command::new("rusti-desk")
+                    .arg(format!("--space={workspace}"))
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .map_err(|_| "Rusti Desk unavailable")?;
+                tokio::spawn(async move {
+                    let _ = child.wait().await;
+                });
+                Ok(())
+            },
+            |p| p.close(),
+        );
+    }
+
     fn launch_project(self: &Rc<Self>, target: &Target, index: Option<usize>) {
-        if let Target::Project {
-            path,
-            command,
-            workspace,
-            apps,
-        } = target
-        {
-            let mut commands = vec![command.clone()];
-            commands.extend_from_slice(apps);
-            if let Some(i) = index {
-                let Some(command) = commands.get(i) else {
+        if let Target::Project { workspace, .. } = target {
+            let check = if workspace.is_empty() {
+                None
+            } else {
+                let rows = self.projects.borrow();
+                let revision = workspace::unique_project(&rows, workspace)
+                    .filter(|item| item.target == *target)
+                    .and_then(|item| workspace::Revision::new(item, &self.config_file, None).ok());
+                if revision.is_none() {
+                    self.ui
+                        .status
+                        .set_label("Project changed or ambiguous. Reopen the launcher.");
                     return;
-                };
-                commands = vec![command.clone()];
-            }
+                }
+                revision
+            };
             self.run_action_detached(
-                workspace::open(
-                    path.clone(),
-                    commands,
-                    workspace.clone(),
-                    self.client.clone(),
-                    index.is_some(),
-                ),
+                workspace::open(target.clone(), index, self.client.clone(), check),
                 async {},
                 |p, problem| match problem {
                     None => p.close(),
@@ -1236,6 +1626,7 @@ impl Palette {
                         .set_label("Log out? Ctrl+Enter to confirm · Esc to cancel");
                     return;
                 }
+                SystemAction::ToggleFocus => UiAction::Focus(None, None),
                 SystemAction::ToggleDnd => UiAction::Notification(NotificationCommand::ToggleDnd),
                 SystemAction::ToggleCaffeine => UiAction::Service(ServiceCommand::ToggleCaffeine),
                 SystemAction::ToggleLidAwake => UiAction::Service(ServiceCommand::ToggleLidAwake),

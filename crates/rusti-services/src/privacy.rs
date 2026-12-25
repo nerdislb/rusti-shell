@@ -14,6 +14,8 @@ use crate::{ServiceEvent, run_cancellable, sleep_cancellable};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PrivacyState {
+    /// False until the first complete graph and again on EOF or malformed input.
+    pub known: bool,
     pub microphone: bool,
     pub camera: bool,
     pub screen: bool,
@@ -97,7 +99,10 @@ impl Graph {
                 self.0.remove(&item.id);
             }
         }
-        let mut state = PrivacyState::default();
+        let mut state = PrivacyState {
+            known: true,
+            ..Default::default()
+        };
         for item in self.0.values() {
             let Endpoint::Link(output) = item else {
                 continue;
@@ -188,6 +193,13 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
+    fn quiet() -> PrivacyState {
+        PrivacyState {
+            known: true,
+            ..Default::default()
+        }
+    }
+
     fn node(id: u32, class: &str, api: &str, role: &str, state: &str) -> Value {
         json!({"id":id,"type":"PipeWire:Interface:Node","info":{"state":state,"props":{
             "device.api":api,"media.class":class,"media.role":role}}})
@@ -209,7 +221,7 @@ mod tests {
                 &mut g,
                 json!([mic, link(3, 1, "paused"), link(4, 2, "active")])
             ),
-            PrivacyState::default()
+            quiet()
         );
         assert!(apply(&mut g, json!([link(3, 1, "active"), link(5, 1, "active")])).microphone);
         assert!(apply(&mut g, json!([{"id":3,"info":null}])).microphone);
@@ -231,7 +243,8 @@ mod tests {
             PrivacyState {
                 camera: true,
                 screen: true,
-                microphone: false
+                microphone: false,
+                known: true
             }
         );
         assert_eq!(
@@ -241,13 +254,10 @@ mod tests {
             ),
             PrivacyState {
                 screen: true,
-                ..Default::default()
+                ..quiet()
             }
         );
-        assert_eq!(
-            apply(&mut g, json!([link(4, 2, "paused")])),
-            PrivacyState::default()
-        );
+        assert_eq!(apply(&mut g, json!([link(4, 2, "paused")])), quiet());
     }
 
     #[test]
@@ -261,7 +271,7 @@ mod tests {
         ] {
             assert_eq!(
                 apply(&mut Graph::default(), json!([n, link(2, 1, "active")])),
-                PrivacyState::default()
+                quiet()
             );
         }
     }
@@ -328,7 +338,8 @@ mod tests {
         .map(|v| serde_json::to_string_pretty(&v).expect("serialize batch") + "\n")
         .collect::<String>();
         consume(data.as_bytes(), &tx).await;
-        assert!(matches!(rx.try_recv(),Ok(ServiceEvent::Privacy(p)) if p.microphone));
+        assert!(matches!(rx.try_recv(),Ok(ServiceEvent::Privacy(p)) if p==quiet()));
+        assert!(matches!(rx.try_recv(),Ok(ServiceEvent::Privacy(p)) if p.microphone && p.known));
         assert!(matches!(rx.try_recv(),Ok(ServiceEvent::Privacy(p)) if p==PrivacyState::default()));
         assert!(rx.is_empty());
     }

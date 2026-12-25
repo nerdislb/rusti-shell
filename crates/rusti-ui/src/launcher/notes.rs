@@ -299,6 +299,9 @@ fn score_note(
         } else if folded_rel.contains(term.as_str()) {
             all_in_name = false;
             total_score += 450;
+        } else if super::search::typo(term, &folded_name, 2) {
+            all_in_name = false;
+            total_score += 150;
         } else {
             let raw_body = content?;
             let body = folded_body.get_or_insert_with(|| fold_text(raw_body));
@@ -344,6 +347,24 @@ fn score_note(
 /// Never logs queries, file paths, or note content. Never follows symlinks or escapes `note_dirs`.
 #[must_use]
 pub fn search_notes(note_dirs: &[PathBuf], query: &str, cancel: &AtomicBool) -> NoteSearchOutcome {
+    search_inner(note_dirs, query, cancel, true)
+}
+
+/// The combined launcher only searches names, never note bodies or excerpts.
+pub(super) fn search_titles(
+    note_dirs: &[PathBuf],
+    query: &str,
+    cancel: &AtomicBool,
+) -> NoteSearchOutcome {
+    search_inner(note_dirs, query, cancel, false)
+}
+
+fn search_inner(
+    note_dirs: &[PathBuf],
+    query: &str,
+    cancel: &AtomicBool,
+    bodies: bool,
+) -> NoteSearchOutcome {
     if note_dirs.is_empty() {
         return NoteSearchOutcome::Disabled;
     }
@@ -370,7 +391,7 @@ pub fn search_notes(note_dirs: &[PathBuf], query: &str, cancel: &AtomicBool) -> 
         .map(fold_text)
         .filter(|t| !t.is_empty())
         .collect();
-    let need_content = !terms.is_empty();
+    let need_content = bodies && !terms.is_empty();
 
     let mut stats = NoteSearchStats::default();
     let mut budget_exhausted = false;

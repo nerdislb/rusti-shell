@@ -320,7 +320,92 @@ def window_rect_overlap(a: dict, b: dict):
     return ((x0 + x1) // 2, (y0 + y1) // 2)
 
 
-def run_full_compositor_check(work: Path, children: list, idle_secs: int):
+def check_profiles(work, run, start, ctl, mapped):
+    """Use only the harness's private display, control socket and D-Bus."""
+    def status():
+        return json.loads(ctl("status", "--json"))
+
+    def check(count, visible, quiet, private):
+        def ready():
+            report = status()
+            desktop = report["desktop"]
+            return (desktop["active_profiles"] == count and desktop["bar_visible"] == visible
+                    and report["dnd_active"] == quiet and desktop["calendar_private"] == private
+                    and len(mapped("rusti-bar")) == int(visible))
+        until(ready, f"profile state {(count, visible, quiet, private)}")
+
+    rules = [
+        dict(app="match-game", enabled=True, background=False, hide_bar=True,
+             quiet=True, awake=False, private=False),
+        dict(app="match-live", enabled=True, background=True, hide_bar=False,
+             quiet=True, awake=True, private=True),
+    ]
+    state = work / "state/rusti"
+    state.mkdir(mode=0o700, exist_ok=True)
+    file = state / "desk-profiles.json"
+    file.write_text(json.dumps(rules))
+    file.chmod(0o600)
+    ctl("reload-profiles")
+    check(0, True, False, False)
+    ctl("toggle", "dnd")
+    check(0, True, True, False)
+    game = start("game", "foot", "-a", "match-game", "sleep", "180")
+    check(1, False, True, False)
+    ctl("toggle", "bar")
+    check(1, True, True, False)
+    run("notify-send", "Synthetic focus test")
+    editor = start("editor", "foot", "-a", "match-game-editor", "sleep", "180")
+    check(0, True, True, False)
+    ctl("toggle", "dnd")
+    check(0, True, False, False)
+    stop(editor)
+    check(1, False, True, False)
+    live = start("live", "foot", "-a", "match-live", "sleep", "180")
+    check(1, True, True, True)
+    stop(live)
+    check(1, False, True, False)
+    ctl("toggle", "dnd")
+    check(1, False, False, False)
+    ctl("focus", "on")
+    check(1, False, True, True)
+    ctl("focus", "off")
+    check(1, False, False, False)
+    game.kill()
+    game.wait(timeout=4)
+    check(0, True, False, False)
+    require(not mapped("rusti-notification") and status()["notification_unread"] == 1, "replayed toast")
+    live = start("live2", "foot", "-a", "match-live", "sleep", "180")
+    check(1, True, True, True)
+    game = start("game2", "foot", "-a", "match-game", "sleep", "180")
+    check(2, False, True, True)
+    require(status()["desktop"]["awake_requested"], "missing idle request")
+    file.write_text("invalid")
+    ctl("reload-profiles", success=False)
+    check(2, False, True, True)
+    ctl("reload")
+    require(status()["desktop"]["profiles_error"], "invalid file should remain visible")
+    check(2, False, True, True)
+    file.write_text("[]")
+    ctl("reload-profiles")
+    check(0, True, False, False)
+    require(not status()["desktop"]["awake_requested"], "stale idle request")
+    require(not status()["desktop"]["profiles_error"], "profile reload did not recover")
+    stop(game)
+    stop(live)
+    print("Apps, overlap, manual overrides, crash, private clock, invalid reload and unread history OK", flush=True)
+    ctl("focus", "on", "--minutes", "25")
+    check(0, True, True, True)
+    ctl("toggle", "focus")
+    check(0, True, False, False)
+    ctl("focus", "on", "--minutes", "1")
+    check(0, True, True, True)
+    until(lambda: not status()["desktop"]["focus"], "one-minute expiration", seconds=65, poll=.5)
+    check(0, True, False, False)
+    ctl("doctor")
+    print("Focus start, cancellation and timed expiry OK")
+
+
+def run_full_compositor_check(work: Path, children: list, idle_secs: int, profiles=False, previews=False):
     require(
         re.fullmatch(r"[/a-zA-Z0-9._-]+", str(work)) and len(str(work)) < 64,
         f"unsafe or long TMPDIR: {work}",
@@ -433,6 +518,27 @@ esac
     # Use dwindle layout so two side-by-side foot clients sit predictably at left and right halves.
     test_umbriel = re.sub(r'mode\s*=\s*"scrolling"', 'mode = "dwindle"', dev_text, count=1)
     require(tomllib.loads(test_umbriel)["layout"]["mode"] == "dwindle", "failed to switch dev-umbriel layout to dwindle")
+    if previews:
+        import runpy
+        test = runpy.run_path(str(ROOT / "scripts/check-window-previews.py"))
+        env["XDG_SESSION_ID"] = "test"
+        start("login", "python3", "-I", "-c", test["LOGIN"])
+        until(lambda: (work / "login.ready").exists(), "private login1")
+        # Keep all share state local. Feed only synthetic PipeWire graph changes.
+        stream = work / "test-pipewire.json"
+        stream.write_text("[]\n")
+        fake_pw = work / "bin/pw-dump"
+        fake_pw.write_text(f"#!/bin/sh\nexec tail -n +1 -s .05 -f {shlex.quote(str(stream))}\n")
+        fake_pw.chmod(0o700)
+        require(shutil.which("pw-dump", path=env["PATH"]) == str(fake_pw), "privacy isolation failed")
+        (work / "data/applications/studio.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=Studio\nExec=true\nIcon=applications-graphics\n"
+        )
+        test_umbriel += '\n[[window_rule]]\nmatch.app_id = "^private-app$"\nblock_capture = true\n'
+        plain = re.sub(r'^pinned = .*$', 'pinned = []', plain, flags=re.MULTILINE)
+        (cfg_dir / "config.toml").write_text(plain.replace('profile = "custom"', 'profile = "ink"'))
+        with (cfg_dir / "style.css").open("a") as out:
+            out.write((source / "ink-evolution.css").read_text())
     dev_cfg = work / "dev-umbriel.toml"
     dev_cfg.write_text(test_umbriel, encoding="utf-8")
 
@@ -495,7 +601,18 @@ esac
             return None
 
         until(lambda: len(mapped("rusti-bar")) == 1, "initial bar")
+        if previews:
+            test["check"](work, run, start, ctl, mapped, vptr, daemon, until, require, env, compositor)
+            ctl("quit")
+            require(daemon.wait(timeout=5) == 0, "shell did not stop cleanly")
+            return
         assert_bar_36("initial startup")
+
+        if profiles:
+            check_profiles(work, run, start, ctl, mapped)
+            ctl("quit")
+            require(daemon.wait(timeout=5) == 0, "shell did not stop cleanly")
+            return
 
         # 1. Focus and workspace changes preserve exact 36 px bar & exclusive zone.
         for title in ("LeftWin", "RightWin"):
@@ -683,6 +800,9 @@ def main():
         default=30,
         help="Post-animation idle CPU sampling duration in seconds (default: 30, minimum: 15).",
     )
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--profiles", action="store_true", help="Test application rules and timed focus on the private output.")
+    modes.add_argument("--previews", action="store_true", help="Test live window previews on an isolated Ink desktop.")
     args = parser.parse_args()
 
     def interrupted(*_):
@@ -699,7 +819,7 @@ def main():
         work = Path(name).resolve()
         children = []
         try:
-            run_full_compositor_check(work, children, max(15, args.idle_secs))
+            run_full_compositor_check(work, children, max(15, args.idle_secs), args.profiles, args.previews)
         except Exception:
             for log in sorted(work.glob("*.log")):
                 print(f"--- {log.name} ---", file=sys.stderr)

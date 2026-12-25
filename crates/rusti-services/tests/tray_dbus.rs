@@ -1692,6 +1692,7 @@ fn test_inhibitor_state_default_is_inactive() {
     assert_eq!(
         InhibitorState::default(),
         InhibitorState {
+            caffeine_profile_only: false,
             caffeine_until: None,
             caffeine: false,
             lid_awake: false,

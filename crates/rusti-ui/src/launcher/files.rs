@@ -1,6 +1,6 @@
 //! On-demand file name search through the system's `plocate` database.
 //!
-//! Rusti keeps no index of its own. Every search is one short-lived `plocate` process whose
+//! Rusti keeps no index of its own. Searches use short-lived `plocate` processes whose
 //! output is filtered and ranked while it arrives, so noise cannot use up the result limit.
 //! Queries and paths stay in memory and never reach logs, errors or `status`. Files are only
 //! `lstat`ed here, never opened or followed.
@@ -73,13 +73,26 @@ pub(super) fn words(query: &str) -> Option<Vec<String>> {
 }
 
 /// Runs one debounced search. Dropping the future kills its `plocate` process.
-pub(super) async fn search(words: Vec<String>, dirs: Vec<PathBuf>, hidden: bool) -> Result<Found> {
+pub(super) async fn search(
+    words: Vec<String>,
+    dirs: Vec<PathBuf>,
+    hidden: bool,
+    combined: bool,
+) -> Result<Found> {
     tokio::time::sleep(DEBOUNCE).await;
-    let deadline = Instant::now() + TIME_LIMIT;
+    let deadline = Instant::now()
+        + if combined {
+            Duration::from_millis(1100)
+        } else {
+            TIME_LIMIT
+        };
     let (home, roots) = tokio::task::spawn_blocking(move || {
         let home = glib::home_dir();
         let home = home.canonicalize().unwrap_or(home);
-        let roots = roots(&dirs, &home);
+        let mut roots = roots(&dirs, &home);
+        if combined {
+            roots.retain(|root| !root.split('/').any(|part| part.starts_with('.')));
+        }
         (home, roots)
     })
     .await
@@ -88,10 +101,90 @@ pub(super) async fn search(words: Vec<String>, dirs: Vec<PathBuf>, hidden: bool)
         return Err(NO_FOLDER);
     }
 
-    let mut child = plocate(&arguments(&roots, &words))?;
+    // In the default tab, send only a short filename fragment to the index.
+    // Recheck all complete terms against the returned paths inside Rusti.
+    let args = if combined {
+        let longest = words
+            .iter()
+            .max_by_key(|word| word.chars().count())
+            .ok_or(FAILED)?;
+        basename(&longest.chars().take(5).collect::<String>())
+    } else {
+        arguments(&roots, &words)
+    };
+    let mut hits = Hits::new(words, roots, hidden);
+    let mut partial = collect(&args, &mut hits, deadline, MAX_OUTPUT).await?;
+    if !partial && !hits.best.iter().any(|entry| entry.0 < 3) {
+        // A literal index cannot return a misspelling. Ask for bounded, intact
+        // fragments, then verify every candidate locally. No regular expression.
+        hits.correcting = true;
+        for anchor in anchors(&hits.words) {
+            if Instant::now() >= deadline {
+                partial = true;
+                break;
+            }
+            partial |= collect(&basename(&anchor), &mut hits, deadline, 4 * 1024 * 1024).await?;
+        }
+    }
+
+    if hits.best.is_empty() && !partial && !covered(&hits.roots).await {
+        return Err(NOT_INDEXED);
+    }
+    let items = tokio::task::spawn_blocking(move || hits.items(&home))
+        .await
+        .map_err(|_| FAILED)?;
+    Ok(Found { items, partial })
+}
+
+fn basename(word: &str) -> Vec<String> {
+    vec![
+        "-i".into(),
+        "-0".into(),
+        "-b".into(),
+        "--".into(),
+        format!("*{}*", literal(word)),
+    ]
+}
+
+/// Leave a central gap so that swapping adjacent letters cannot corrupt both
+/// fragments. With exactly six letters also probe the middle transposition.
+fn anchors(words: &[String]) -> Vec<String> {
+    let Some(word) = words
+        .iter()
+        .map(|w| w.rsplit_once('.').map_or(w.as_str(), |(stem, _)| stem))
+        .filter(|w| w.chars().all(char::is_alphabetic))
+        .max_by_key(|w| w.chars().count())
+    else {
+        return Vec::new();
+    };
+    let mut chars: Vec<_> = word.chars().collect();
+    let n = chars.len();
+    if !(6..=32).contains(&n) {
+        return Vec::new();
+    }
+    let span = ((n - 1) / 2).clamp(3, 5);
+    let mut keys: Vec<String> = vec![
+        chars[..span].iter().collect(),
+        chars[n - span..].iter().collect(),
+    ];
+    keys.dedup();
+    if n == 6 {
+        chars.swap(2, 3);
+        keys.push(chars[..4].iter().collect());
+    }
+    keys
+}
+
+async fn collect(
+    args: &[String],
+    hits: &mut Hits,
+    deadline: Instant,
+    limit: usize,
+) -> Result<bool> {
+    let mut child = plocate(args)?;
     let mut stdout = child.stdout.take().ok_or(FAILED)?;
     let mut stderr = child.stderr.take().ok_or(FAILED)?;
-    let mut hits = Hits::new(words, roots, hidden);
+    hits.carry.clear();
     let mut read = 0;
     let mut buf = vec![0; 64 * 1024];
     let partial = loop {
@@ -100,7 +193,7 @@ pub(super) async fn search(words: Vec<String>, dirs: Vec<PathBuf>, hidden: bool)
             Ok(Ok(n)) => {
                 hits.feed(&buf[..n]);
                 read += n;
-                if read > MAX_OUTPUT {
+                if read > limit {
                     break true;
                 }
             }
@@ -118,13 +211,7 @@ pub(super) async fn search(words: Vec<String>, dirs: Vec<PathBuf>, hidden: bool)
     }
     drop(child);
 
-    if hits.best.is_empty() && !partial && !covered(&hits.roots).await {
-        return Err(NOT_INDEXED);
-    }
-    let items = tokio::task::spawn_blocking(move || hits.items(&home))
-        .await
-        .map_err(|_| FAILED)?;
-    Ok(Found { items, partial })
+    Ok(partial)
 }
 
 /// Opens the file, or the folder containing it, with the default application.
@@ -258,6 +345,7 @@ struct Hits {
     roots: Vec<String>,
     hidden: bool,
     carry: Vec<u8>,
+    correcting: bool,
     /// Match quality, length, full length and path. The worst entry is on top.
     best: BinaryHeap<(u8, usize, usize, String)>,
 }
@@ -270,6 +358,7 @@ impl Hits {
             roots,
             hidden,
             carry: Vec::new(),
+            correcting: false,
             best: BinaryHeap::new(),
         }
     }
@@ -301,9 +390,18 @@ impl Hits {
             return;
         };
         let name = path.rsplit('/').next().unwrap_or(path);
-        let quality = self.quality(name);
-        if !self.kept(path, quality < 3) {
+        let mut quality = self.quality(name);
+        if !self.kept(path, quality != 3 || self.correcting) {
             return;
+        }
+        if self.correcting && quality == 3 {
+            let lower = name.to_lowercase();
+            if !self.words.iter().all(|w| {
+                lower.contains(w) || (w.chars().count() >= 6 && super::search::typo(w, &lower, 1))
+            }) {
+                return;
+            }
+            quality = 4;
         }
         let length = if quality == 3 { path } else { name }.chars().count();
         let key = (quality, length, path.len());
@@ -338,7 +436,8 @@ impl Hits {
         })
     }
 
-    /// 0 exact name, 1 name prefix, 2 all words in the name, 3 only in the whole path.
+    /// 0 exact name, 1 name prefix, 2 all words in the name, 3 path only.
+    /// The correction pass assigns 4 to approximate names.
     fn quality(&self, name: &str) -> u8 {
         let name = name.to_lowercase();
         if !self.words.iter().all(|word| name.contains(word.as_str())) {
@@ -354,10 +453,14 @@ impl Hits {
 
     /// Drops vanished entries and puts recently modified files first among equals.
     fn items(self, home: &Path) -> Vec<Item> {
+        let mut seen = std::collections::HashSet::new();
         let mut found: Vec<_> = self
             .best
             .into_iter()
             .filter_map(|(quality, length, _, path)| {
+                if !seen.insert(path.clone()) {
+                    return None;
+                }
                 let meta = Path::new(&path).symlink_metadata().ok()?;
                 let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                 Some((quality, length, Reverse(modified), path, meta.is_dir()))

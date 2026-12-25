@@ -769,6 +769,7 @@ impl Default for ClockConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DockConfig {
+    pub live_previews: bool,
     pub pinned: Vec<String>,
     pub icon_size: i32,
 }
@@ -777,6 +778,7 @@ impl Default for DockConfig {
     fn default() -> Self {
         Self {
             pinned: Vec::new(),
+            live_previews: true,
             icon_size: 18,
         }
     }

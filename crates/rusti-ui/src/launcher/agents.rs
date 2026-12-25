@@ -84,7 +84,12 @@ fn item(agent: &Agent, now_ms: u64) -> Item {
         AgentState::Working => "content-loading-symbolic",
         AgentState::Idle => "utilities-terminal-symbolic",
     };
-    Item::new(&name, &detail, icon, Target::Agent(agent.address.clone()))
+    let mut row = Item::new(&name, &detail, icon, Target::Agent(agent.address.clone()));
+    if !agent.space.is_empty() {
+        row.secondary.push(' ');
+        row.secondary.push_str(&super::model::fold(&agent.space));
+    }
+    row
 }
 
 #[cfg(test)]
@@ -94,6 +99,7 @@ mod tests {
     #[test]
     fn rows_say_what_happens_and_for_how_long() {
         let mut agent = Agent {
+            space: String::new(),
             address: "t1".into(),
             app: "claude".into(),
             name: "api / 2".into(),
@@ -102,7 +108,12 @@ mod tests {
             helper: false,
             helpers: 0,
         };
+        agent.space = "Rusti".into();
         let row = item(&agent, 1_000 + 3 * 60_000);
+        assert_eq!(
+            super::super::model::matches(std::slice::from_ref(&row), "rusti"),
+            [0]
+        );
         assert_eq!(row.name, "api / 2 · Claude");
         assert_eq!(row.detail, "Waiting for permission · 3 min");
         // A clock that runs behind herdr-core must not wrap around.

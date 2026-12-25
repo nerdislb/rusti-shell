@@ -1,0 +1,143 @@
+#!/usr/bin/python3 -I
+"""Exercise rusti-version on synthetic pairs under a temporary unprivileged prefix."""
+from pathlib import Path
+import hashlib
+import json
+import os
+import subprocess as sp
+import tempfile
+import unittest
+
+SOURCE = Path(__file__).with_name("rusti-version")
+A, B, C = "0.3.0-beta.1-A", "0.3.0-beta.1-B", "0.3.0-beta.1-C"
+
+
+def fixture(root):
+    # Only the disposable copy accepts the test user's files. The installed
+    # administrator tool has no prefix or owner override.
+    assert os.geteuid() != 0
+    script = root / "rusti-version"
+    source = SOURCE.read_text()
+    old = 'ROOT = Path("/usr/local/lib/rusti/desktop")\nOWNER = 0'
+    assert old in source
+    script.write_text(source.replace(old, f'ROOT = Path({str(root)!r})\nOWNER = {os.geteuid()}'))
+    script.chmod(0o700)
+    (root / "releases").mkdir()
+    return script
+
+
+class Versions(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.script = fixture(self.root)
+        for name in (A, B, C):
+            folder = self.root / "releases" / name
+            folder.mkdir()
+            manifest = ""
+            for file in ("rustid", "rustictl"):
+                path = folder / file
+                data = f"synthetic {name} {file}".encode()
+                path.write_bytes(data)
+                path.chmod(0o755)
+                manifest += f"{hashlib.sha256(data).hexdigest()}  {file}\n"
+            (folder / "SHA256SUMS").write_text(manifest)
+        self.call("select", A)
+        self.link = self.root / "current"
+
+    def call(self, *args, ok=True):
+        proc = sp.run([self.script, *args], env={"HOME": str(self.root)}, timeout=5,
+                      capture_output=True, text=True)
+        self.assertEqual(proc.returncode == 0, ok, (args, proc.stderr))
+        self.assertNotIn("Traceback", proc.stderr)
+        return proc.stdout
+
+    def state(self):
+        data = json.loads(self.call("status", "--json"))
+        self.assertIsNone(data["running"])
+        return data["selected"], data["previous"]
+
+    def test_roundtrip(self):
+        self.assertEqual(self.state(), (A, None))
+        self.call("rollback", ok=False)
+        self.call("select", B, "--dry-run")
+        self.assertEqual(self.state(), (A, None))
+        self.call("select", B, "--expect", A)
+        self.call("select", B)
+        self.call("rollback", "--dry-run")
+        self.assertEqual(self.state(), (B, A))
+        self.call("rollback", "--target", A, "--expect", B)
+        self.assertEqual(self.state(), (A, B))
+        self.call("rollback", "--target", A, "--expect", B, ok=False)
+        self.call("rollback")
+        self.assertEqual(self.state(), (B, A))
+        self.assertIn(f"{B} selected", self.call("list"))
+
+    def test_mismatch_and_stale_dialog(self):
+        self.call("select", B)
+        self.call("select", C, "--expect", A, ok=False)
+        self.call("rollback", "--target", C, ok=False)
+        self.call("select", "../releases/" + C, ok=False)
+        self.assertEqual(self.state(), (B, A))
+
+    def test_bad_fallback(self):
+        self.call("select", B)
+        for file in ("rustid", "rustictl", "SHA256SUMS"):
+            path = self.root / "releases" / A / file
+            original = path.read_bytes()
+            path.write_bytes(b"X" + original[1:])
+            self.call("rollback", ok=False)
+            self.call("rollback", "--dry-run", ok=False)
+            self.assertEqual(self.state(), (B, A))
+            self.assertIn("error", json.loads(self.call("status", "--json"))["builds"][A])
+            path.write_bytes(original)
+
+    def test_untrusted_files(self):
+        path = self.root / "releases" / B / "rustid"
+        for mode in [0o777, 0o644]:
+            path.chmod(mode)
+            self.call("select", B, ok=False)
+        original = path.rename(self.root / "outside")
+        original.chmod(0o755)
+        path.symlink_to(original)
+        self.call("select", B, ok=False)
+        self.assertEqual(self.state(), (A, None))
+
+    def test_damaged_current_allows_recovery(self):
+        self.call("select", B)
+        (self.link / "rustid").unlink()
+        self.call("rollback")
+        self.assertEqual(self.state(), (A, None))
+
+    def test_damaged_record(self):
+        self.call("select", B)
+        record = self.root / "history" / B
+        record.write_text("../outside")
+        self.call("rollback", ok=False)
+        self.assertEqual(self.state(), (B, None))
+        record.unlink()
+        record.symlink_to(self.root / "outside")
+        self.call("rollback", ok=False)
+        self.assertEqual(self.state(), (B, None))
+
+    def test_interrupted_switch(self):
+        self.call("select", B)
+        source = self.script.read_text()
+        self.script.write_text(source.replace('os.replace(link, ROOT / "current")',
+                                              'raise OSError("interrupted")'))
+        self.call("select", C, ok=False)
+        self.assertEqual(self.state(), (B, A))
+        self.script.write_text(source)
+        self.call("rollback")
+        self.assertEqual(self.state(), (A, B))
+
+    def test_concurrent_choices(self):
+        procs = [sp.Popen([self.script, "select", name, "--expect", A],
+                          stdout=sp.DEVNULL, stderr=sp.DEVNULL) for name in (B, C)]
+        self.assertEqual(sorted(p.wait(timeout=5) for p in procs), [0, 1])
+        self.assertIn(self.state(), [(B, A), (C, A)])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -15,9 +15,78 @@ Open the grid next to Settings in Control Center, launch **Rusti Desk** from the
 - **Displays.** Save the selected modes and position in Control Center. On reopening Displays Rusti matches the output names and advertised modes. Test the proposal and keep it within 15 seconds. No automatic mode change on hotplug. Connector names alone cannot always distinguish two monitors.
 - **Local files.** Tasks, snippets, reminder inbox, project presets, display profiles and settings use separate private JSON files under the Rusti XDG state folder. Existing projects in config.toml and the iCloud agenda are read separately.
 
+## Project tasks
+
+Open **Desk → Tasks** or run `rusti-desk --tasks`. Today shows the first four open tasks. Expand **Project, folder and context note** to add details. Refresh to see changes made while Desk was open.
+
+- Select a title to open one Foot window in the specified folder (default: home). **This sends the title, project, note filename and note text to the configured agent**. Check the note before opening. Adding or listing tasks never starts the agent. Leave out sensitive data.
+- The default uses Claude Code in print mode with safe mode, no built-in tools, strict MCP configuration and no session persistence. It receives the latest note on standard input, summarizes the state, suggests one step and waits. Type a follow-up to ask about the same snapshot. Enter on an empty line closes the window. Only **Done** removes the task. Double-clicking a task or opening it again in the same Desk instance while the terminal is running cannot start another window.
+- Use absolute paths without symbolic links. Choose a nonempty UTF-8 note up to 64 KiB, owned by you in a directory you own, without group or public write access. Opening rechecks the task, folder and note. A missing note stops the launch. Tasks without a note use their title.
+
+Headless examples (the folder and file must already exist)
+
+```sh
+rusti-desk --add-task "Review release checklist" --project Atlas \
+  --folder "$HOME/Projects/Atlas" --context "$HOME/Notes/Atlas.md"
+rusti-desk --add-task "Order supplies"
+rusti-desk --list-tasks
+rusti-desk --list-tasks --json
+```
+
+Use argument arrays in integrations. The title is required, all three details are optional. A duplicate title within the same project (ignoring case and repeated spaces) returns a nonzero exit status. If the store is busy, retry later. The GUI and CLI share Desk’s lock and private `desk-tasks.json` in the Rusti state directory. Existing text entries stay intact. JSON output always returns objects with `title`, `project`, `folder` and `context`. Empty fields are empty strings. The list stores up to 64 tasks and 64 KiB total. Back up the file before switching to an older Desk that only understands strings.
+
+To use another read-only agent, create a private `desk-task-agent.json` (mode 0600) in the Rusti configuration directory. Supply a JSON argument array starting with an absolute executable path, for example `["/opt/example/bin/brief", "--read-only"]`. No shell expansion occurs. Desk starts the command in the task folder for each turn. The command receives instructions and one JSON line with the title, project, note filename, text and recent dialogue on standard input. Return plain text on standard output within 120 seconds. Use only a trusted program. Custom commands control their own permissions, network access and retention.
+
+## Rusti Spaces
+
+Open **Desk → Spaces** or select a named project in the launcher and press **Ctrl+I**. This only inspects the project. Use **Manage projects** to add a preset. The list also includes named projects from the launcher configuration. Unnamed shortcuts keep working in the launcher. Resolve duplicate workspace names before opening them from Spaces.
+
+- **Open space** starts the configured apps in the project folder. **Resume** switches to an occupied workspace without reopening the apps. Desk alone does not count as a project window. The short launch guard also covers windows that are still opening. Use **Focus** to jump to one window. This does not restore unsaved documents.
+- **Next step** saves one line of up to 360 characters with **Save** or Enter. Save an empty line to clear it. Unsaved drafts survive switching projects while Desk stays open. Branch previews read local Git metadata directly with a 750 ms time budget. A linked worktree must point back to this checkout. Previewing a branch runs no Git hooks or file monitor.
+- **Agents** lists the local Herdr group, with requests for attention first. Automatic matching resolves symbolic links and requires an exact, unique directory. A missing folder or nested checkout cannot match its parent. Only a group without any folder can match by workspace name. Starting apps still requires a folder without symbolic links. If names or paths differ, select the group and press **Apply**. **No group** disables matching. A saved group that disappears or changes identity stays disconnected until it returns or you change the selection. The launcher's same-name count is only a hint.
+- **Open group** and an agent's **Open** require a single Herdr window. Desk rereads group, folder and agent identity immediately before switching. It compares process, application, workspace and title for a selected project window. Refresh if the target changes. Herdr and Umbriel accept only an ID at focus time, so an ID could still change between verification and focus. It sends no prompt or approval. Window and agent details refresh every four seconds on the open page. If Herdr is offline, projects and notes still work.
+- **Local data.** Explicitly saved notes and group preferences live in the private file `desk-spaces.json` under the Rusti state directory. Each entry belongs to a workspace name and folder. Removing a preset leaves its entry available if you recreate it. Clear the note and select **Automatic** before removal to discard a saved link and text. Keep secrets out of notes. Window titles, agent output and live status are never written to this file.
+
+Use `rusti-desk --spaces` to show the page or `rusti-desk --space="Atlas"` to inspect a particular project. `rustictl open-space -- "Atlas"` starts or resumes it directly. The shell accepts one exact workspace name and resolves the commands locally from the same sources as the launcher. Desk also sends a SHA-256 revision with the name, covering all arguments. The daemon checks the active definition and reads both project sources again before switching. Refresh Spaces after edits. A project can have only one pending start, with a four-second timeout and a ten-second guard for late windows. Install the matching shell, CLI and Desk script together.
+
+## Universal launcher
+
+Open the usual app launcher with **Super+Space** or **Alt+Space**. **Alle** starts with the most used apps. Type to bring apps, open windows, project names and workspaces, agents, file names and opted-in note titles into one list. The label on the right identifies the source. Use the arrow keys to select a row. Enter performs the action shown at the bottom. A selection made with the keyboard stays on its target when slower results arrive. Ctrl+C copies a selected file path if no query text is selected, and Ctrl+Enter opens its parent folder. A calculation like `12*3` copies the answer on Enter.
+
+A complete name takes priority over a prefix, a word in the details and a spelling correction. Usage breaks ties between apps. Letter omissions, insertions, replacements and adjacent swaps work for words of at least four letters. Long names can match two edits. **Ähnlicher Treffer** marks a close match. Shortcuts such as `ffx` for Firefox still work.
+
+- **Files.** A search word of at least three characters starts a delayed local `plocate` lookup. The default tab uses short name fragments and checks the full query locally. A miss can trigger additional bounded lookups for a single typo in a word of at least six letters. For example, `Projekplan` finds `Projektplan.pdf`. Search coverage depends on the system index and `launcher.file_dirs` (home by default). No extra index is created. Hidden paths stay out of **Alle**. Use `f ` for arbitrary literal terms, paths or explicit hidden-file settings. An incomplete search is flagged in the footer.
+- **Privacy.** Note names are searched only under configured `launcher.note_dirs`. The combined view does not read note bodies or query clipboard history. Lookup fragments may be visible locally as arguments of the running `plocate` process. Rusti keeps no query history. Use `n ` for note contents and `c ` for clipboard history.
+- **Scope.** Type `a ` for apps only, `w ` for windows, `p ` for projects, `ag ` for agents or `> ` for system actions. The space after the prefix matters. Click the first tab to return to **Alle**. Only focus, quiet mode, caffeine and Control Center are offered as direct toggles in **Alle**. Session actions remain in their own tab.
+
+## Application profiles and focus
+
+Open Control Center with `Super+Ctrl+O`. **Caffeine** and **Lid Awake** are together on the third row. Caffeine blocks idle sleep. **On · App** means an application profile holds the idle lock on its own. A timer shows its end time. If an app still holds the lock when that timer ends, the label changes to **On · App**. Lid Awake controls sleep on closing the laptop. Both can also change when automatic laptop profiles switch between Desk and Travel.
+
+Open **Rusti Desk → Profiles**. Choose **Add profile** and select an open window’s application ID, or type the exact ID yourself. Choose **While focused** for a game or video player. **While any window is open** also covers minimized windows and other workspaces. This is useful for a presentation app. Closing its last window ends the rule, even if a background process keeps running. An app launched by a game library may have a separate ID and need its own rule. An ID is a convenience hint supplied by a window. It does not prove which app is running or whether playback or recording is active.
+
+Each rule can pause Rusti banners, hide the next event in the clock tooltip, hide the bar on all monitors, or ask the system to stay awake. Matching rules combine. A crash removes a rule as soon as the window disappears from Umbriel. The last request for each effect releases it. A manual idle timer continues to run independently. Toggling the bar, quiet mode or the idle lock can override a current automatic request. To recover a hidden bar, use the bar shortcut or run `rustictl toggle bar`. Recognized screen sharing and Rusti capture retain their own privacy guard. A deliberately opened calendar or history still shows its contents.
+
+**Focus** pauses banners and hides the next event in the clock tooltip. History remains available without replaying suppressed banners later. Click **Focus** beside the clock in Control Center to toggle it. Right-click it or use Shift+F10 for a duration. **Quiet mode** only controls notifications. Desk offers 25, 50 and 90 minutes plus an untimed switch. The launcher includes **Toggle Focus**. Changing the timer replaces the old deadline. Ending focus leaves matching app rules in effect. Focus ends when the shell stops. Rules persist.
+
+```sh
+rustictl focus on --minutes 25
+rustictl focus on
+rustictl focus off
+rustictl toggle focus
+rustictl status --json
+rustictl reload-profiles
+```
+
+The optional duration accepts 1 through 1440 minutes. The JSON status reports the remaining time, rule counts, requested effects, effective quiet and idle state, and profile errors. It contains no profile names or window titles. The system idle service must accept a request for it to have effect. Lid settings are independent.
+
+Desk saves up to 64 profiles in `$XDG_STATE_HOME/rusti/desk-profiles.json` (normally `~/.local/state/rusti/desk-profiles.json`). Use a private regular file owned by the user with mode 0600. The optional [starter list](../config/desktop-profiles.json) enables keep-awake for focused mpv and VLC windows. Steam, OBS, Zoom and Godot examples are initially disabled. IDs match ASCII letters without regard to case. Wildcards, duplicate IDs and executable fields are rejected. Desk requests a reload after saving. Use `rustictl reload-profiles` after external edits. Invalid edits leave the accepted rules active until restart or the next successful reload. No file means no automatic rules.
+
+After building both release binaries, run `python3 -I scripts/check-desk.py` and `python3 -I scripts/check-geometry-motion.py --profiles`. The latter runs an isolated compositor, two overlapping app profiles, a simulated crash and a one-minute timer.
+
 ## Local versions
 
-The local installation uses `/usr/local/lib/rusti/desktop/releases/<name>` and one current symlink shared by rustid and rustictl. Login scripts, system packages and existing theme files are outside this switch. The Desk helper and version tools are installed independently. Use Settings to select a staged pair for the next login. Switching the link changes the CLI immediately. The running process continues until exit. A full logout closes applications, so save work first.
+The local installation uses `/usr/local/lib/rusti/desktop/releases/<name>` and one current symlink shared by rustid and rustictl. Login scripts, system packages and existing theme files are outside this switch. The Desk helper and version tools are installed independently. Open **Versions** in the sidebar or via Settings. **Running now** identifies the process attached to this session’s control socket. **Next start** identifies the selected pair. **Previous selection** is the verified rollback opportunity, which can differ from the last running shell. The 12-character build ID comes from the SHA-256 digest of rustid. The full digests of both installed files appear in the JSON report. Switching the link changes the CLI immediately. The running process continues until exit. A full logout closes applications, so save work first.
 
 To stage a future trusted local build, review the source, run the tests and build both programs. An administrator can run the following from the source directory with a fresh version name.
 
@@ -29,4 +98,16 @@ sudo /usr/local/sbin/rusti-stage VERSION "$PWD/target/release"
 sudo /usr/local/sbin/rusti-version select VERSION
 ```
 
-Replace VERSION with a name beginning with a digit. Use the same select command with the previous name to roll back. Verify the running process after login using rustictl doctor and compare the executable in /proc to the selected build. Retain the fallback login. The version manager checks a local integrity manifest. It never downloads software or authenticates an unknown publisher.
+Replace VERSION with a name beginning with a digit. The manager runs with system Python 3.11+ in isolated mode. Run status as your own user so it can identify the current session on Linux. An unreachable or unidentifiable daemon is reported as unavailable. The package version from rustictl --version alone cannot distinguish builds.
+
+```sh
+rusti-version status
+rusti-version status --json
+rusti-version rollback --dry-run
+```
+
+Choose **Roll back…** in Desk or use `sudo /usr/local/sbin/rusti-version rollback` to select the previous pair for the next start. This is system-wide. A second rollback reverses the selection. For scripts, add `--expect CURRENT --target PREVIOUS` to reject a stale choice. Re-selecting the same build preserves the fallback. Without a recorded predecessor, use `select` with an explicitly chosen installed name. After login check `rusti-version status` and `rustictl doctor`. Keep the separate recovery login.
+
+The helper serializes changes, checks both binaries against their local manifest and writes the destination’s rollback record under `history/` before atomically replacing `current`. A damaged current build can be replaced, but is not saved as a rollback target. The helper never downloads or starts a release. Local checksums detect damage, not the authenticity of a publisher. The switch leaves configuration, data, Desk, session scripts and the operating system unchanged. A build requiring different data or settings needs a separate recovery plan.
+
+Run `python3 -I scripts/check-local-versions.py` as a regular user to exercise switches, rejection and interruption cases on synthetic releases in a temporary directory.

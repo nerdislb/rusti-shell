@@ -49,6 +49,7 @@ pub(crate) enum NotificationWork {
 pub(crate) struct Policy {
     pub muted_apps: BTreeSet<String>,
     presenting: bool,
+    focus_started: Option<Instant>,
     fullscreen: bool,
     // A rapid exit/entry may be coalesced by watch. Still reset the bypass.
     session: u64,
@@ -113,6 +114,12 @@ impl NotificationClient {
             }
             true
         });
+    }
+
+    /// Only call on explicit start, renewal or end, never on a window update.
+    pub fn set_focus(&self, active: bool) {
+        self.policy
+            .send_modify(|p| p.focus_started = active.then(Instant::now));
     }
 
     pub fn set_presenting(&self, active: bool) {
@@ -279,6 +286,7 @@ pub(crate) async fn run_notification_service(
         let session = {
             let p = policy.borrow_and_update();
             store.presenting = p.presenting;
+            store.sync_focus(p.focus_started);
             store.set_policy(p.fullscreen, p.muted_apps.clone());
             p.session
         };
@@ -337,6 +345,7 @@ async fn serve(
                     session = p.session;
                 }
                 store.presenting = p.presenting;
+                store.sync_focus(p.focus_started);
                 signals.extend(store.set_policy(p.fullscreen, p.muted_apps.clone()));
                 signals
             }
@@ -558,6 +567,7 @@ mod tests {
         let client = NotificationClient::new(tx, watch::channel(Policy::default()).0);
         let mut store = NotificationStore::default();
         let agent = Agent {
+            space: String::new(),
             address: "t7".into(),
             app: "claude".into(),
             name: "private-project".into(),

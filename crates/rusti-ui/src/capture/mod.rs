@@ -34,6 +34,7 @@ pub(crate) struct Capture(Rc<Inner>);
 
 struct Inner {
     app: Application,
+    previews: Rc<crate::dock::previews::Previews>,
     runtime: Handle,
     actions: async_channel::Sender<UiAction>,
     card: RefCell<Option<Rc<Card>>>,
@@ -77,10 +78,12 @@ impl Capture {
         app: &Application,
         runtime: Handle,
         actions: async_channel::Sender<UiAction>,
+        previews: Rc<crate::dock::previews::Previews>,
     ) -> Self {
         runtime.spawn_blocking(service::remove_stale);
         Self(Rc::new(Inner {
             app: app.clone(),
+            previews,
             runtime,
             actions,
             card: RefCell::default(),
@@ -300,6 +303,8 @@ impl Inner {
     }
 
     fn begin(self: &Rc<Self>) -> oneshot::Receiver<()> {
+        // Do not wait for the asynchronous status update to blank a visible preview.
+        self.previews.set_allowed(false);
         let (stop, stopped) = oneshot::channel();
         let weak = Rc::downgrade(self);
         let timer = glib::timeout_add_local(MINUTE, move || {

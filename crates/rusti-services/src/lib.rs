@@ -352,6 +352,8 @@ async fn sleep_until_deadline(deadline: Option<Instant>) {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InhibitorState {
     pub caffeine: bool,
+    /// Only an application profile is keeping the idle lock alive.
+    pub caffeine_profile_only: bool,
     pub caffeine_until: Option<Instant>,
     pub lid_awake: bool,
 }
@@ -387,6 +389,7 @@ pub struct ServicesState {
     pub backlight: Option<BacklightState>,
     pub metrics: SystemMetrics,
     pub privacy: privacy::PrivacyState,
+    pub session_unlocked: bool,
     pub inhibitors: InhibitorState,
     pub notifications: Arc<notifications::NotificationSnapshot>,
 }
@@ -409,6 +412,9 @@ impl ServicesState {
             ServiceEvent::Tray(next) => replace_if_changed(&mut self.tray, next),
             ServiceEvent::Backlight(next) => replace_if_changed(&mut self.backlight, next),
             ServiceEvent::Metrics(next) => replace_if_changed(&mut self.metrics, next),
+            ServiceEvent::SessionUnlocked(next) => {
+                replace_if_changed(&mut self.session_unlocked, next)
+            }
             ServiceEvent::Privacy(next) => replace_if_changed(&mut self.privacy, next),
             ServiceEvent::Inhibitors(next) => replace_if_changed(&mut self.inhibitors, next),
             ServiceEvent::Notifications(next) => replace_if_changed(&mut self.notifications, next),
@@ -453,6 +459,7 @@ pub enum ServiceEvent {
     Backlight(Option<BacklightState>),
     Metrics(SystemMetrics),
     Privacy(privacy::PrivacyState),
+    SessionUnlocked(bool),
     Inhibitors(InhibitorState),
     Notifications(Arc<notifications::NotificationSnapshot>),
     ResumedFromSleep,
@@ -548,6 +555,7 @@ pub struct ServicesHandle {
     pub event_rx: async_channel::Receiver<ServiceEvent>,
     pub cmd_tx: async_channel::Sender<ServiceCommand>,
     pub metrics_active_tx: watch::Sender<bool>,
+    pub profile_awake: watch::Sender<bool>,
     tray_menu: TrayMenuClient,
     notification: notifications::NotificationClient,
     supervisor: Option<tokio::task::JoinHandle<()>>,
@@ -593,6 +601,7 @@ enum BusSource {
 struct SupervisorChannels {
     umbriel_action_tx: async_channel::Sender<UmbrielAction>,
     cmd_rx: async_channel::Receiver<ServiceCommand>,
+    profile_rx: watch::Receiver<bool>,
     tray_menu_rx: async_channel::Receiver<TrayMenuRequest>,
     metrics_active_rx: watch::Receiver<bool>,
     event_tx: async_channel::Sender<ServiceEvent>,
@@ -611,6 +620,7 @@ struct CommandLoopContext {
     power_profile_tx: Option<tokio::sync::mpsc::Sender<PowerProfile>>,
     interval_tx: watch::Sender<Duration>,
     cmd_rx: async_channel::Receiver<ServiceCommand>,
+    profile_rx: watch::Receiver<bool>,
     tray_menu_rx: async_channel::Receiver<TrayMenuRequest>,
     event_tx: async_channel::Sender<ServiceEvent>,
     umbriel_action_tx: async_channel::Sender<UmbrielAction>,
@@ -698,6 +708,7 @@ impl ServicesManager {
     ) -> ServicesHandle {
         let (event_tx, event_rx) = async_channel::bounded(EVENT_CHANNEL_CAPACITY);
         let (cmd_tx, cmd_rx) = async_channel::bounded(COMMAND_CHANNEL_CAPACITY);
+        let (profile_awake, profile_rx) = watch::channel(false);
         let (metrics_active_tx, metrics_active_rx) = watch::channel(false);
         let (tray_menu_tx, tray_menu_rx) = async_channel::bounded(TRAY_MENU_CHANNEL_CAPACITY);
         let (notification_tx, notification_rx) =
@@ -711,6 +722,7 @@ impl ServicesManager {
             policy,
             umbriel_action_tx,
             cmd_rx,
+            profile_rx,
             tray_menu_rx,
             metrics_active_rx,
             event_tx,
@@ -723,6 +735,7 @@ impl ServicesManager {
             event_rx,
             cmd_tx,
             metrics_active_tx,
+            profile_awake,
             tray_menu: TrayMenuClient { tx: tray_menu_tx },
             notification,
             supervisor: Some(supervisor),
@@ -739,6 +752,7 @@ async fn run_services_supervisor(
     let SupervisorChannels {
         umbriel_action_tx,
         cmd_rx,
+        profile_rx,
         tray_menu_rx,
         metrics_active_rx,
         event_tx,
@@ -794,6 +808,13 @@ async fn run_services_supervisor(
 
     if live {
         tasks.spawn(privacy::watch(event_tx.clone(), shutdown.clone()));
+        if let Some(sys) = system_conn.clone() {
+            tasks.spawn(logind::watch_session(
+                sys,
+                event_tx.clone(),
+                shutdown.clone(),
+            ));
+        }
     }
 
     // Audio watcher (pactl subscribe) coordinated with command execution via shared AudioSync
@@ -907,6 +928,7 @@ async fn run_services_supervisor(
             charge_tx,
             interval_tx,
             cmd_rx,
+            profile_rx,
             tray_menu_rx,
             event_tx,
             umbriel_action_tx,
@@ -1002,6 +1024,7 @@ async fn run_command_loop(ctx: CommandLoopContext, mut shutdown: watch::Receiver
         charge_tx,
         interval_tx,
         cmd_rx,
+        mut profile_rx,
         tray_menu_rx,
         event_tx,
         umbriel_action_tx,
@@ -1066,6 +1089,21 @@ async fn run_command_loop(ctx: CommandLoopContext, mut shutdown: watch::Receiver
                 }
             }
             _ = sleep_until_deadline(caffeine_until) => continue,
+            // A watch channel keeps the final release even under command queue pressure.
+            Ok(()) = profile_rx.changed() => {
+                let active = *profile_rx.borrow_and_update();
+                if let Some(mgr) = inhibitors.as_mut() {
+                    match run_cancellable_timeout(&mut shutdown, DBUS_METHOD_TIMEOUT,
+                        mgr.profile_caffeine(active)).await {
+                        Some(Ok(Ok(()))) => {
+                            if !send_cancellable(&event_tx, ServiceEvent::Inhibitors(mgr.state()),
+                                &mut shutdown).await { break; }
+                        }
+                        Some(_) => tracing::warn!("profile idle inhibitor unavailable"),
+                        None => break,
+                    }
+                }
+            }
             _ = ad_hoc_tasks.join_next(), if has_ad_hoc => {}
             maybe_req = tray_menu_rx.recv(), if tray_menu_open => {
                 match maybe_req {
@@ -1303,10 +1341,7 @@ async fn run_command_loop(ctx: CommandLoopContext, mut shutdown: watch::Receiver
                                 ServiceCommand::CaffeineFor(duration) => (true, Some(duration)),
                                 _ => (!mgr.state().caffeine, None),
                             };
-                            let current = mgr.state();
-                            if current.caffeine == enabled && current.caffeine_until.is_none() && duration.is_none() {
-                                continue;
-                            }
+
                             match run_cancellable_timeout(
                                 &mut shutdown,
                                 DBUS_METHOD_TIMEOUT,

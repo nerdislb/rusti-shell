@@ -142,6 +142,17 @@ impl std::str::FromStr for LauncherMode {
 #[serde(tag = "cmd", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ControlRequest {
     ToggleBar,
+    Focus {
+        enabled: Option<bool>,
+        minutes: Option<u16>,
+    },
+    ReloadProfiles,
+    /// Only a named, uniquely configured project may be opened.
+    OpenSpace {
+        workspace: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<String>,
+    },
     ToggleControlCenter,
     ToggleCaffeine,
     ToggleLidAwake,
@@ -214,9 +225,29 @@ pub struct StatusReport {
     pub wallpaper_accent_active: bool,
     #[serde(default)]
     pub wallpaper_rotation_active: bool,
+    /// Absent on older daemons. Never includes app identifiers or titles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<DesktopStatus>,
     /// `None` while the agent source is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents: Option<AgentCounts>,
+}
+
+/// Session-local focus and combined application policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DesktopStatus {
+    pub focus: bool,
+    pub remaining_secs: Option<u64>,
+    pub bar_visible: bool,
+    pub active_profiles: usize,
+    pub enabled_profiles: usize,
+    pub quiet_requested: bool,
+    pub awake_requested: bool,
+    pub calendar_private: bool,
+    /// Policy only, never window titles or capture IDs.
+    pub window_previews_allowed: bool,
+    pub profiles_error: bool,
 }
 
 /// Coding agents by state. Never names, folders or titles.

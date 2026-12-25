@@ -10,6 +10,7 @@ use gtk4::{
     ScrolledWindow, Separator, gdk, glib, pango,
 };
 
+use super::previews::Previews;
 use crate::bar::UiAction;
 use crate::dock::{
     DockAction, DockPickerRefresh, DockPickerToggleGuard, DockWindowPickerItem,
@@ -168,6 +169,7 @@ struct DockMenuHostState {
 /// bar's stable root container so live dock button rebuilds never detach an open menu.
 #[derive(Clone)]
 pub struct DockMenuHost {
+    pub(crate) previews: Rc<Previews>,
     state: Rc<RefCell<DockMenuHostState>>,
 }
 
@@ -182,6 +184,7 @@ impl DockMenuHost {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            previews: Rc::default(),
             state: Rc::new(RefCell::new(DockMenuHostState::default())),
         }
     }
@@ -311,6 +314,7 @@ impl DockMenuHost {
             } => {
                 clear_box(&content_box);
                 let rebuilt = populate_window_picker_box(
+                    &self.previews,
                     &content_box,
                     &model,
                     action_tx,
@@ -410,8 +414,14 @@ impl DockMenuHost {
         let popover = build_dock_popover();
         popover.add_css_class("rusti-dock-window-picker");
         let explicit_close = Rc::new(Cell::new(false));
-        let widgets =
-            populate_window_picker_box(&content_box, model, action_tx, &popover, &explicit_close);
+        let widgets = populate_window_picker_box(
+            &self.previews,
+            &content_box,
+            model,
+            action_tx,
+            &popover,
+            &explicit_close,
+        );
 
         self.present_popover(
             popover,
@@ -536,6 +546,7 @@ fn clear_box(container: &GtkBox) {
 }
 
 fn populate_window_picker_box(
+    previews: &Previews,
     container: &GtkBox,
     model: &DockWindowPickerModel,
     action_tx: &async_channel::Sender<UiAction>,
@@ -549,14 +560,22 @@ fn populate_window_picker_box(
 
     let rows_box = GtkBox::new(Orientation::Vertical, 2);
     let mut rows = Vec::with_capacity(model.windows.len());
+    let limit = if previews.allowed() {
+        3
+    } else {
+        MAX_UNSCROLLED_PICKER_ROWS
+    };
+    let scroll = (model.windows.len() > limit).then(ScrolledWindow::new);
     for item in &model.windows {
-        let row = build_window_picker_row(item, action_tx, popover, explicit_close);
+        let preview = previews.allowed().then(|| {
+            previews.picker_panel(&item.window_id, scroll.as_ref().map(|s| (s, &rows_box)))
+        });
+        let row = build_window_picker_row(item, action_tx, popover, explicit_close, preview);
         rows_box.append(&row.button);
         rows.push(row);
     }
 
-    if model.windows.len() > MAX_UNSCROLLED_PICKER_ROWS {
-        let scroller = ScrolledWindow::new();
+    if let Some(scroller) = scroll {
         scroller.set_policy(PolicyType::Never, PolicyType::Automatic);
         scroller.set_propagate_natural_height(true);
         scroller.set_max_content_height(DOCK_WINDOW_PICKER_MAX_SCROLL_HEIGHT_PX);
@@ -604,6 +623,7 @@ fn build_window_picker_row(
     action_tx: &async_channel::Sender<UiAction>,
     popover: &Popover,
     explicit_close: &Rc<Cell<bool>>,
+    preview: Option<gtk4::Overlay>,
 ) -> WindowPickerRowWidgets {
     let text_col = GtkBox::new(Orientation::Vertical, 1);
     text_col.set_hexpand(true);
@@ -628,7 +648,13 @@ fn build_window_picker_row(
     text_col.append(&meta);
 
     let button = Button::new();
-    button.set_child(Some(&text_col));
+    let row = GtkBox::new(Orientation::Horizontal, 10);
+    if let Some(panel) = preview {
+        row.append(&panel);
+    }
+    text_col.set_valign(Align::Center);
+    row.append(&text_col);
+    button.set_child(Some(&row));
     button.set_has_frame(false);
     button.add_css_class("dock-window-item");
     if item.focused {

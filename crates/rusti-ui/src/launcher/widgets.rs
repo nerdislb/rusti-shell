@@ -12,7 +12,7 @@ use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
 use rusti_core::control::LauncherMode;
 
 pub(super) const NAMES: [&str; MODES.len()] = [
-    "Apps",
+    "Alle",
     "Windows",
     "Clipboard",
     "Wallpaper",
@@ -25,7 +25,7 @@ pub(super) const NAMES: [&str; MODES.len()] = [
     "Agents",
 ];
 const ICONS: [&str; MODES.len()] = [
-    "view-app-grid-symbolic",
+    "system-search-symbolic",
     "window-new-symbolic",
     "edit-paste-symbolic",
     "image-x-generic-symbolic",
@@ -95,7 +95,7 @@ impl Row {
             arrow,
         }
     }
-    pub fn update(&self, item: Option<&Item>, active: bool, split: bool) {
+    pub fn update(&self, item: Option<&Item>, active: bool, split: bool, combined: bool) {
         self.button.set_visible(item.is_some());
         let Some(item) = item else {
             self.name.set_label("");
@@ -124,8 +124,41 @@ impl Row {
         } else {
             pango::EllipsizeMode::End
         });
-        self.detail.set_label(&item.detail);
-        self.detail.set_visible(!split);
+        if combined {
+            let kind = match item.target {
+                Target::App(..) => "App",
+                Target::Project { .. } => "Projekt",
+                Target::Window(_) => "Fenster",
+                Target::File(_) if item.icon == "folder-symbolic" => "Ordner",
+                Target::File(_) => "Datei",
+                Target::Note { .. } => "Notiz",
+                Target::Agent(_) => "Agent",
+                Target::System(_) => "Aktion",
+                Target::CopyText(_) => "Rechner",
+                _ => "",
+            };
+            let detail = !split
+                && !item.detail.is_empty()
+                && matches!(
+                    item.target,
+                    Target::File(_)
+                        | Target::Window(_)
+                        | Target::Note { .. }
+                        | Target::Agent(_)
+                        | Target::CopyText(_)
+                );
+            if detail {
+                self.detail.set_label(&format!("{kind} · {}", item.detail));
+            } else {
+                self.detail.set_label(kind);
+            }
+        } else if matches!(item.target, Target::Project { .. }) {
+            self.detail.set_label("Projekt");
+        } else {
+            self.detail.set_label(&item.detail);
+        }
+        self.detail
+            .set_visible(combined || !split || matches!(item.target, Target::Project { .. }));
         self.arrow.set_visible(active);
     }
 }
@@ -138,6 +171,9 @@ pub(super) struct Widgets {
     pub rows: Vec<Row>,
     pub empty: Label,
     pub preview: Box,
+    pub project: Box,
+    pub fields: Vec<Label>,
+    pub space: Button,
     pictures: gtk4::Stack,
     frames: [Image; 2],
     pub text: Label,
@@ -148,10 +184,11 @@ pub(super) struct Widgets {
     pub folders: Vec<(Button, Action)>,
     pub status: Label,
     pub action: Label,
+    pub open: Button,
 }
 impl Widgets {
     pub fn new(app: &Application, mon: &gdk::Monitor) -> Self {
-        let width = 616.min(mon.geometry().width());
+        let width = 772.min(mon.geometry().width());
         let height = 466.min(mon.geometry().height());
         let window = ApplicationWindow::builder()
             .application(app)
@@ -242,6 +279,37 @@ impl Widgets {
             pictures.add_child(frame);
         }
         preview.append(&pictures);
+        let project = Box::new(Vertical, 10);
+        let folder = Image::from_icon_name("folder-symbolic");
+        folder.set_pixel_size(26);
+        folder.set_halign(gtk4::Align::Start);
+        folder.add_css_class("ie-folder");
+        project.append(&folder);
+        let fields = [
+            "ie-title",
+            "secondary",
+            "ie-branch",
+            "ie-workspace",
+            "ie-agents",
+            "secondary",
+        ]
+        .into_iter()
+        .map(|class| {
+            let l = label("", class);
+            l.set_ellipsize(pango::EllipsizeMode::Middle);
+            l.set_max_width_chars(1);
+            l.set_xalign(0.);
+            l.set_single_line_mode(true);
+            project.append(&l);
+            l
+        })
+        .collect();
+        let space = Button::with_label("Space & agents   ·   Ctrl+I");
+        space.set_focusable(false);
+        space.add_css_class("keycap");
+        space.set_halign(gtk4::Align::Start);
+        project.append(&space);
+        preview.append(&project);
         let text = label("", "preview-text");
         text.set_wrap(true);
         text.set_wrap_mode(pango::WrapMode::WordChar);
@@ -271,8 +339,8 @@ impl Widgets {
             }
             hints
         };
-        let hints = key_hints([("↑ ↓", "Select"), ("Tab", "Source")]);
-        let file_hints = key_hints([("Ctrl C", "Copy path"), ("Ctrl ↵", "Folder")]);
+        let hints = key_hints([("↑ ↓", "Auswahl"), ("Tab", "Quelle")]);
+        let file_hints = key_hints([("Ctrl C", "Pfad kopieren"), ("Ctrl ↵", "Ordner")]);
         let clip_button = |title: &str, hint: &str| {
             let b = Button::with_label(title);
             b.set_focusable(false);
@@ -311,10 +379,13 @@ impl Widgets {
         })
         .collect();
         let action = label("", "verb");
-        footer.append(&action);
+        let inner = Box::new(Horizontal, 7);
+        inner.append(&action);
         let enter = Label::new(Some("↵"));
-        enter.add_css_class("accent");
-        footer.append(&enter);
+        inner.append(&enter);
+        let open = button(&inner, "ie-open");
+        open.set_valign(gtk4::Align::Center);
+        footer.append(&open);
         Self {
             window,
             entry,
@@ -323,6 +394,9 @@ impl Widgets {
             rows,
             empty,
             preview,
+            project,
+            fields,
+            space,
             pictures,
             frames,
             text,
@@ -333,6 +407,7 @@ impl Widgets {
             folders,
             status,
             action,
+            open,
         }
     }
     pub fn clip_controls(&self, selected: Option<&Target>, only: bool) {
@@ -355,6 +430,20 @@ impl Widgets {
         self.frames[next].set_paintable(Some(texture));
         self.pictures.set_visible_child(&self.frames[next]);
         self.pictures.set_visible(true);
+    }
+
+    pub fn app_scope(&self, only: bool) {
+        self.tabs[0].1.set_label(if only { "Apps" } else { "Alle" });
+        self.entry.set_placeholder_text(Some(if only {
+            "Apps suchen …"
+        } else {
+            "Apps, Fenster, Projekte und Dateien suchen …"
+        }));
+    }
+
+    pub fn file_shortcuts(&self, active: bool) {
+        self.hints.set_visible(!active);
+        self.file_hints.set_visible(active);
     }
 
     pub fn source(&self, i: usize, browsing: bool, favorites_only: bool) {
@@ -389,6 +478,8 @@ impl Widgets {
         } else if wallpaper && favorites_only {
             self.entry
                 .set_placeholder_text(Some("Search favorite wallpapers…"));
+        } else if MODES[i] == LauncherMode::Projects {
+            self.entry.set_placeholder_text(Some("Projekte suchen …"));
         } else if MODES[i] == LauncherMode::Calc {
             self.entry
                 .set_placeholder_text(Some("Calculate or convert (e.g. 12*4, 10 km to mi)…"));

@@ -8,7 +8,7 @@ See [Rusti Desk](desk.md) for the on-demand workspace, quick actions and local v
 
 ## Features and commands
 
-- **Left vertical bar (`rustid`, `namespace = "rusti-bar"`):** Per-monitor left layer-shell bar with exact 36 px logical width, 36 px exclusive zone (verified stable across dock focus changes and collapsed/expanded end groups), and full output height. Includes a minute-aligned `EB Garamond` vertical clock (with `systemd-logind` `PrepareForSleep` resume refresh and click-to-open calendar popup), per-output Umbriel workspace indicators (click + scroll), a pinned + running application dock (right-click context menu for pinning, unpinning and reordering, vertical drag-to-reorder persisted in `$XDG_STATE_HOME/rusti/dock-pins.json`, and a compact window count badge + left-click window picker for apps with multiple live windows; text metadata only because Umbriel IPC does not expose safe window previews), collapsible `group:tray` and `group:system` (`lid-awake` pill + pausable CPU/RAM readout) end groups, and compact Wi-Fi / Bluetooth / Audio / Battery status icons.
+- **Left vertical bar (`rustid`, `namespace = "rusti-bar"`):** Per-monitor left layer-shell bar with exact 36 px logical width, 36 px exclusive zone (verified stable across dock focus changes and collapsed/expanded end groups), and full output height. Includes a minute-aligned `EB Garamond` vertical clock (with `systemd-logind` `PrepareForSleep` resume refresh and click-to-open calendar popup), per-output Umbriel workspace indicators (click + scroll), a pinned + running application dock (right-click context menu for pinning, unpinning and reordering, vertical drag-to-reorder persisted in `$XDG_STATE_HOME/rusti/dock-pins.json`, and a compact window count badge + left-click window picker for apps with multiple live windows; see [live window previews](#live-window-previews)), collapsible `group:tray` and `group:system` (`lid-awake` pill + pausable CPU/RAM readout) end groups, and compact Wi-Fi / Bluetooth / Audio / Battery status icons.
 - **System services (`rusti-services`):** Event-driven PipeWire/PulseAudio backend (`pactl subscribe` + sink switcher), UPower battery, NetworkManager Wi-Fi, BlueZ Bluetooth, MPRIS2 media player discovery/control, `org.kde.StatusNotifierWatcher` + `com.canonical.dbusmenu` system tray (with bounded ARGB32 pixmap validation and `NameOwnerChanged` crash eviction), `/sys/class/backlight` + `logind` brightness control, pausable `/proc` CPU/RAM metrics, and `systemd-logind` FD-backed Caffeine (`idle`) and Lid-Awake (`handle-lid-switch:sleep`) inhibitors.
 - **Control Center, Calendar & Click-Through OSD:** Lazy layer-shell `rusti-popup` surfaces anchored beside the bar (`x = bar_width + 10 = 46 px`, `exclusive_zone = -1`) over a full-output transparent `rusti-popup-backdrop` for click-outside dismissal, plus a click-through `rusti-osd` pill that auto-hides after `osd_timeout_ms`.
 - **iCloud calendar (optional, read-only):** `scripts/rusti-icloud setup` in a private local terminal discovers event calendars via CalDAV. Choose up to 32 by number (`1,3,5` or `all`). Blank cancels. A failed calendar can be deselected at the next prompt before saving. Requires system Python with PyGObject, ICalGLib 4.0, defusedxml, time zone data, `secret-tool` and an unlocked Secret Service. Use two-factor authentication and a new app-specific password from [Apple](https://account.apple.com/), never the account password. Type it directly to avoid clipboard history. The helper keeps the account, app password and selected calendar names and URLs in the keyring, not in Rusti settings or command arguments. The helper only uses PROPFIND and REPORT; the credential itself is not restricted to read-only by Rusti. No uploads, cloud alarms or changes to local reminders.
@@ -33,6 +33,64 @@ See [Rusti Desk](desk.md) for the on-demand workspace, quick actions and local v
   - `rustictl quit`
 - **Live configuration reload:** `config/config.toml`, `config/theme.toml`, and `config/style.css` reload live via filesystem watching and `rustictl reload`, preserving the last valid state on malformed TOML or CSS.
 - **Isolated dev & acceptance harnesses:** `scripts/dev-nested.sh`, `scripts/check-m1.sh`, `scripts/check-m2.sh`, `scripts/check-m3a.sh`, and `scripts/mock-tray-mpris.py` isolate the Umbriel 1.0 Wayland display, private session D-Bus (`StatusNotifierWatcher`/MPRIS2), and `XDG_{RUNTIME,CACHE,STATE,CONFIG}_HOME` directories without touching the live desktop display or `~/.config/umbriel/config.toml` (`scripts/check-m2.sh` also isolates audio via a self-contained stub `pactl` so live PipeWire audio is never touched). System-level services (`systemd-logind`, NetworkManager, BlueZ, UPower, and sysfs backlight) still use the host system bus and sysfs.
+
+## Live window previews
+
+Hover over a running dock app for up to three live thumbnails. Click an app with
+several windows to see the scrollable picker with titles and workspaces. In
+the window switcher (`rustictl toggle launcher --mode windows`, Alt+Tab in
+`session/umbriel.toml`), use the arrow keys to select a preview and Enter to
+focus that window. Set `live_previews = false` under `[dock]` and run `rustictl reload`
+to disable all three preview surfaces. The default is enabled.
+
+Window IDs come from Umbriel IPC and match Wayland foreign toplevel identifiers
+exactly. Rusti only requests that window's image. It requires the foreign
+toplevel list, toplevel image source, image copy capture and Umbriel capture
+scale protocols. The last one is defined in
+`crates/rusti-umbriel/protocols/umbriel-capture-scale-v1.xml` (Umbriel, MIT).
+It requests a quarter of the native width and height, limits each buffer to
+2,097,152 pixels and requests at most four frames per second per thumbnail.
+Rusti allows up to eight preview connections in total, including workers that
+are still shutting down. Each requests one frame at a time and reuses the
+shared buffer until its size or format changes. Only the first frame times
+out. An unchanged window can stay idle. Hidden and off-screen thumbnails
+release their sessions. Rusti writes no preview images to disk.
+
+Private profiles, manual Focus, a running Rusti recording or a detected
+PipeWire screen share suppress window images. Rusti also requires an initial
+PipeWire snapshot and an active session that login1 reports as unlocked.
+Losing either source closes the previews. The window switcher releases its
+preview on keyboard focus loss. Closed or superseded requests cannot paint
+a new selection. The UI can still show text such as window titles.
+Protected windows, unsupported formats, missing protocols or failed captures
+retain text controls. There is no full-screen capture fallback.
+`rustictl status --json` reports the policy as
+`desktop.window_previews_allowed`. This indicates permission, not an active stream.
+
+**Before recording directly through Wayland**, run `rustictl focus on` or
+disable previews. A recorder such as wf-recorder can capture visible
+thumbnails without a PipeWire screen-share signal. Some lockers also omit
+login1 notifications. Window titles may remain visible in text mode.
+
+After a release build, run
+`python3 -I scripts/check-geometry-motion.py --previews` on a machine with
+Umbriel, grim, xkbcli, Python GTK4 and Pillow. It uses synthetic clients, a
+private compositor, a private bus, a stand-in recorder and simulated PipeWire
+and login1 state. Set `RUSTI_CHECK_SHOTS` to an output directory to save
+three example screenshots from this test only.
+
+Optional checks use the same command with the following environment settings.
+Run the lock and 4K checks separately.
+
+- `RUSTI_CHECK_LOCK=1` exercises the private compositor's session lock on all
+  three surfaces without a login1 signal.
+- `RUSTI_PREVIEW_STRESS=1` checks 100 changes between identically titled
+  windows, closes the selected one and measures resources across 200 cycles.
+- `RUSTI_CHECK_RECORDER=/absolute/path/to/wf-recorder` uses ffmpeg to inspect
+  synthetic frames recorded with and without manual Focus.
+- `RUSTI_CHECK_4K=1` checks a static 4K source, a resize and eight simultaneous
+  streams. Build the probe first with
+  `cargo build --locked --release -p rusti-umbriel --example preview-load`.
 
 ## Continuous integration
 
@@ -237,11 +295,14 @@ Run `RUSTI_CHECK_M3B=1 bash scripts/check-m3a.sh` for the combined gate. In addi
 
 ## Control Center
 
-Press `Super+Ctrl+O` in the standalone session. The overview keeps the radio
-switches, Do Not Disturb, Caffeine, Lid Awake, volume and brightness within
-reach. The Mist & Ink overview uses the existing theme accent and blur. A compact
-media card appears while a player is playing or paused. When the card is visible, Rusti can
-show a 42 px cover and tint the card from its colors. It accepts local MPRIS
+Press `Super+Ctrl+O` in the standalone session. The third row pairs
+**Caffeine** (`Super+Ctrl+I`) and **Lid Awake** (`Super+Ctrl+Shift+L`).
+Caffeine blocks idle sleep. **On · App** means an app profile alone is
+keeping it on. Lid Awake keeps the laptop awake when you close the lid.
+Both tiles show the current system state. Click either to toggle it.
+
+A compact media card appears while a player is playing or paused.
+Rusti can show the cover and tint the card from its colors. It accepts local MPRIS
 PNG/JPEG files (up to 2 MiB and 2048 × 2048) in `media-art/`, `vlc/art/`,
 `rhythmbox/covers/` or `rusti/covers/` under the user cache directory. Other
 sources, including web links, keep the music icon. No downloads or polling. Hover a workspace on the bar for its window
@@ -250,21 +311,22 @@ Aliases that resolve to the same icon appear once. After installing new desktop
 entries, run `rustictl reload` to refresh the index.
 
 - Use the arrow next to volume for microphone mute, outputs and the per-app mixer.
-- Open **Battery**, **Displays** or **Notifications** for details. The rows
-  summarize the power profile, display setup and unread or saved notifications.
+- Select **Power** for battery and power settings. The power icon at the top
+  opens **Session and devices**, including **Displays**, **Notifications**
+  and **System**.
 - **System** mirrors CPU samples only while the bar metrics are active.
   Opening the System Monitor samples CPU load and temperature, used/total RAM, root
   filesystem usage, graphics and physical network traffic once a second only
   while visible. CPU and throughput need two samples. Intel shows a clock when
   load is unavailable. NVIDIA reports runtime power state without opening a GPU
   device. A dash means no reading, not zero.
-- Click **DND** or **Caffeine** to toggle. Right-click (or focus and press Menu or
+- Click **Quiet mode** or **Caffeine** to toggle. Right-click (or focus and press Menu or
   Shift+F10) to enable for 15, 30, 60 or 120 minutes, or until turned off. The
-  end time survives closing the panel, not restarting Rusti. Timers measure
-  awake time. Another toggle cancels the timer; automatic laptop profiles can
-  replace Caffeine. Fullscreen DND can still apply when manual DND expires.
-- **Lock**, **Sleep**, **Log Out**, **Restart** and **Power Off** are directly on
-  the overview. For the last three, click the same button again after half a
+  end time survives closing the panel. Restarting Rusti clears it. Timers
+  measure awake time. Another toggle cancels the timer. Automatic laptop
+  profiles can replace Caffeine. Fullscreen DND can still apply when manual DND expires.
+- **Lock**, **Sleep**, **Log Out**, **Restart** and **Power Off** are under
+  **Session and devices**. For the last three, click the same button again after half a
   second and within four seconds. Closing the panel cancels confirmation.
 
 Use the back arrow to return to the overview. Press Escape to close the panel.
@@ -334,7 +396,7 @@ automatic = true
 # travel_brightness = 40
 ```
 
-The label beside **Battery & Power** shows the detected rule. Detection starts
+The **Battery & Power** page shows the automatic laptop mode when enabled. Detection starts
 two seconds after launch to allow for login defaults. After three seconds
 of stable conditions, Rusti requests available settings once:
 

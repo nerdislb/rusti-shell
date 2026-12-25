@@ -112,6 +112,7 @@ fn project_dock_groups_multiple_windows_with_sanitized_metadata_and_global_focus
     let entries = project_dock(
         &state,
         &DockConfig {
+            live_previews: true,
             pinned: vec!["foot".into(), "helium".into(), "missing-app".into()],
             icon_size: 18,
         },
@@ -191,6 +192,7 @@ fn dock_badge_tooltip_and_primary_click_preserve_single_window_and_open_picker_f
     let entries = project_dock(
         &state,
         &DockConfig {
+            live_previews: true,
             pinned: vec!["foot".into(), "helium".into(), "missing-app".into()],
             icon_size: 18,
         },
@@ -258,6 +260,7 @@ fn dock_badge_tooltip_and_primary_click_preserve_single_window_and_open_picker_f
 fn window_picker_model_and_live_reconciliation_handle_closing_windows_and_stale_focus() {
     let (_dir, index) = fixture_index();
     let dock_cfg = DockConfig {
+        live_previews: true,
         pinned: vec!["foot".into()],
         icon_size: 18,
     };
@@ -439,6 +442,7 @@ fn sanitization_strips_bidi_controls_avoids_false_ellipsis_and_preserves_raw_win
     let entries = project_dock(
         &state,
         &DockConfig {
+            live_previews: true,
             pinned: vec!["foot".into()],
             icon_size: 18,
         },
@@ -504,6 +508,7 @@ fn autohide_toggle_guard_and_row_reuse_handle_wayland_dismiss_and_title_updates(
     // and requests rebuild when windows open, close, or reorder.
     let (_dir, index) = fixture_index();
     let dock_cfg = DockConfig {
+        live_previews: true,
         pinned: vec!["foot".into()],
         icon_size: 18,
     };

@@ -39,7 +39,12 @@
     min-height: 44px;
     border-color: transparent;
 }
-.rusti-control-center .cc-radio.active image { color: @rusti_accent; }
+.rusti-control-center .cc-overview .cc-section .cc-tile-content {
+    margin: 0 4px 0 10px;
+}
+.rusti-control-center .cc-radio.active image,
+.rusti-control-center .cc-overview .cc-toggle.active image,
+.rusti-control-center .cc-overview .cc-toggle.active .cc-toggle-sub { color: @rusti_accent; }
 .rusti-control-center .cc-radio.active,
 .rusti-control-center .cc-toggle.active {
     background-color: alpha(@rusti_accent, 0.13);

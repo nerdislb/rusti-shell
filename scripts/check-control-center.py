@@ -21,13 +21,14 @@ BIN = ROOT / "target/release"
 blur = runpy.run_path(str(ROOT / "scripts/check-popup-blur.py"))
 require, until, stop = (blur[key] for key in ("require", "until", "stop"))
 SIZE = (1920, 1080)
-PAGES = ("audio", "power", "displays", "history", "settings", "monitor")
-LINKS = [f"{name}-link" for name in PAGES]
-DETAILS = [f"{name}-page" for name in PAGES]
+PAGES = ("audio", "power", "settings", "session")
+DEVICES = ("displays", "history", "monitor")
+LINKS = [f"{name}-link" for name in (*PAGES, *DEVICES)]
+DETAILS = [f"{name}-page" for name in (*PAGES, *DEVICES)]
 # Backgrounds only: preserve the default theme's sizing and hit targets.
 EDITS = ["width-up", "icon_size-up", "apply", "profile-mist", "profile-custom", "profile-wallpaper"]
 SESSION = ["logout", "restart", "duration-15"]
-MARKERS = [*EDITS, *SESSION, "dnd", "caffeine", "timed", "confirm-banner", "app-group", "read-all", "dismiss-group", "conflict", "overview", "session", "back", "slider", "toggle", "media-title", "heading", *LINKS, *DETAILS]
+MARKERS = [*EDITS, *SESSION, "dnd", "caffeine", "lid-awake", "timed", "awake-status", "lid-status", "desk", "confirm-banner", "app-group", "read-all", "dismiss-group", "conflict", "overview", "session", "back", "slider", "toggle", "media-title", "heading", *LINKS, *DETAILS]
 COLORS = {name: (235, (13 + 15 * i) % 256, (107 + 67 * i) % 256) for i, name in enumerate(MARKERS)}
 
 # Real BlueZ is unavailable on the private bus. Supply one read-only adapter
@@ -47,6 +48,36 @@ Gio.bus_own_name_on_connection(bus, "org.bluez", Gio.BusNameOwnerFlags.NONE,
 GLib.MainLoop().run()
 """
 
+
+# Issue disposable locks on the test bus only. The real system must never
+# receive requests from this fixture.
+LOGIND = """
+import dbus, dbus.service, os
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+from pathlib import Path
+assert os.environ["DBUS_SYSTEM_BUS_ADDRESS"] == os.environ["DBUS_SESSION_BUS_ADDRESS"] == f"unix:path={Path.cwd() / 'rt' / 'bus'}"
+DBusGMainLoop(set_as_default=True)
+bus = dbus.SessionBus()
+name = dbus.service.BusName("org.freedesktop.login1", bus=bus, do_not_queue=True)
+class Manager(dbus.service.Object):
+    @dbus.service.method("org.freedesktop.login1.Manager", in_signature="ssss", out_signature="h")
+    def Inhibit(self, what, who, why, mode):
+        assert what in ("idle", "handle-lid-switch:sleep") and mode == "block"
+        read, write = os.pipe()
+        fd = dbus.types.UnixFd(write)
+        os.close(write)
+        def released(*args):
+            os.close(read)
+            print("released", what, flush=True)
+            return False
+        GLib.io_add_watch(read, GLib.IO_HUP, released)
+        print("held", what, flush=True)
+        return fd
+manager = Manager(bus, "/org/freedesktop/login1")
+Path("login-ready").touch()
+GLib.MainLoop().run()
+"""
 
 # Started only after the other UI checks. Both names live on the isolated test bus.
 BATTERY = r"""
@@ -101,12 +132,16 @@ def style():
     for name, color in COLORS.items():
         kind = "button" if name in [*EDITS, *LINKS, *SESSION, "back", "read-all", "dismiss-group"] else ""
         selector = f".rusti-control-center {kind}.cc-{name}.cc-{name}"
-        if name in ("dnd", "caffeine"):
+        if name in ("dnd", "caffeine", "lid-awake", "power-link"):
             selector = f".rusti-control-center button.cc-{name}.cc-{name}"
             css += f"\n{selector}:hover {{ box-shadow: inset 0 0 0 3px #2cfa8c; }}"
-            selector += " .cc-toggle-title"
+            selector += " .cc-tile-content" if name == "power-link" else " .cc-toggle-title"
         if name == "timed":
             selector = ".rusti-control-center button.cc-dnd .cc-toggle-sub"
+        if name == "awake-status":
+            selector = ".rusti-control-center button.cc-caffeine .cc-toggle-sub"
+        if name == "lid-status":
+            selector = ".rusti-control-center button.cc-lid-awake .cc-toggle-sub"
         if name == "toggle":
             # Outrank the active radio's transparent background, including on hover.
             selector = ".rusti-control-center .cc-overview .cc-section button.cc-toggle.cc-toggle"
@@ -139,7 +174,7 @@ def style():
 .rusti-widget-dashboard button.wd-update.wd-update { background: #ee4a82; transition: none; }
 .rusti-widget-dashboard button.wd-update.wd-update:hover { box-shadow: inset 0 0 0 3px #2cfa8c; }
 """
-    # The last few pixels of the session bar must be visible without scrolling.
+    # On the session page, check the last few pixels of the button row.
     return css + "\n.rusti-control-center .cc-session { box-shadow: inset 0 -4px #14ed73; }\n"
 
 
@@ -150,6 +185,14 @@ def mask(image, color):
 
 def bands(projection):
     return [match.span() for match in re.finditer(b"\x01{4,}", bytes(projection))]
+
+
+def marker_box(image, color):
+    # A single antialiased pixel can match the test color after a theme switch.
+    # Require contiguous spans before using a region as a click target.
+    xs, ys = map(bands, mask(image, color).getprojection())
+    if xs and ys:
+        return xs[0][0], ys[0][0], xs[-1][1], ys[-1][1]
 
 
 def click(pointer, frame, x, y, button=272):
@@ -416,6 +459,8 @@ esac
     dbus = start("bus.log", "/usr/bin/dbus-daemon", "--nofork", "--config-file=bus.conf")
     until((rt / "bus").is_socket, "private bus")
     peer(rt / "bus", dbus)
+    start("logind.log", "/usr/bin/python3", "-I", "-c", LOGIND)
+    until((work / "login-ready").is_file, "private login manager")
     start("bluez.log", "/usr/bin/python3", "-B", "-c", BLUEZ)
     until((work / "adapter").is_file, "private Bluetooth adapter")
     (work / "umbriel.toml").write_text('''[general]
@@ -500,7 +545,7 @@ scale = 1.0
         image = Image.open(io.BytesIO(raw))
         require(image.size == SIZE, "unexpected capture scale")
         crop = image.crop((x, y, x + w, y + h))
-        boxes = {key: box for key, rgb in COLORS.items() if (box := mask(crop, rgb).getbbox())}
+        boxes = {key: box for key, rgb in COLORS.items() if (box := marker_box(crop, rgb))}
         return crop, boxes, x, y
 
     def page(name, target=None, media=False):
@@ -509,27 +554,26 @@ scale = 1.0
         image, boxes, x, y = frame()
         require(name in boxes, f"missing rendered .cc-{name} ({image.width}x{image.height})")
         if name == "overview":
-            require(x == layers()["rusti-bar"]["w"] + 10 and y + image.height == SIZE[1] - 12,
+            bar = layers()["rusti-bar"]
+            require(x == bar["x"] + bar["w"] + 10 and y + image.height == SIZE[1] - 28,
                     "overview margins")
-            require(image.width == 338, f"unexpected overview width: {image.width}")
+            require(image.width == 396, f"unexpected overview width: {image.width}")
             require(not set(boxes).intersection(["back", *DETAILS]), "detail visible on overview")
-            for key in [*LINKS, "heading", "session", "toggle", "slider"]:
+            for key in ["audio-link", "power-link", "settings-link", "session-link", "heading",
+                        "desk", "toggle", "slider", "caffeine", "lid-awake", "awake-status", "lid-status"]:
                 require(key in boxes, f".cc-{key} not visible without scrolling")
             require(boxes["heading"][3] <= boxes["toggle"][1], "heading must precede controls")
             toggles = mask(image, COLORS["toggle"])
             counts = [len(bands(toggles.crop((0, t, image.width, b)).getprojection()[0]))
                       for t, b in bands(toggles.getprojection()[1])]
-            require(counts == [2, 3], f"expected two radio tiles and three quick toggles, got {counts}")
-            bottom = mask(image, (20, 237, 115)).getbbox()
-            require(bottom and bottom[2] - bottom[0] > image.width // 2 and
-                    24 <= bottom[3] - boxes["session"][1] <= 80, "session bar clipped or not compact")
-            require(all(boxes[key][3] <= boxes["session"][1] for key in LINKS), "link outside overview")
+            require(counts == [2, 2, 2], f"expected three pairs of tiles, got {counts}")
+            require(boxes["caffeine"][2] < boxes["lid-awake"][0] and
+                    boxes["power-link"][3] <= boxes["caffeine"][1] and
+                    boxes["toggle"][3] <= boxes["slider"][1], "quick toggles out of order")
             require(boxes["audio-link"][0] > image.width // 2, "audio link not on right")
-            links = [boxes[f"{k}-link"] for k in ("power", "displays", "history", "monitor")]
-            require(all(r - l >= image.width * .8 for l, _, r, _ in links) and
-                    all(a[3] <= b[1] for a, b in zip(links, links[1:])), "expected four full-width rows")
+            require("session" not in boxes, "session actions should be on their own page")
             if media:
-                require(boxes["slider"][3] <= boxes["media-title"][1] < links[0][1], "misplaced media card")
+                require(boxes["slider"][3] <= boxes["media-title"][1] < boxes["desk"][1], "misplaced media card")
             rows = mask(image, COLORS["slider"]).getprojection()[1]
             require(len(bands(rows)) == 2, "expected volume and brightness sliders")
             require(("media-title" in boxes) == media, "incorrect media visibility")
@@ -537,6 +581,21 @@ scale = 1.0
             require(set(boxes).intersection(["overview", *DETAILS]) == {name}, "unexpected page still visible")
             require("back" in boxes and boxes["back"][2] < image.width // 2 and boxes["back"][1] < 80,
                     "missing upper-left Back button")
+            if name == "session-page":
+                bottom = mask(image, (20, 237, 115)).getbbox()
+                require(bottom and bottom[2] - bottom[0] > image.width // 2 and
+                        24 <= bottom[3] - boxes["session"][1] <= 80, "session bar clipped or not compact")
+                links = [boxes[f"{k}-link"] for k in DEVICES]
+                require(all(r - l >= image.width * .8 for l, _, r, _ in links) and
+                        all(a[3] <= b[1] for a, b in zip(links, links[1:])), "expected three full-width rows")
+        if name == "settings-page" and target in EDITS and target != "apply":
+            # The compact overview can leave a partially visible row above the footer.
+            for _ in range(5):
+                box = boxes.get(target)
+                if box and box[3] - box[1] >= 24:
+                    break
+                scroll_settings(-16 if target in ("width-up", "icon_size-up") else 16)
+                image, boxes, x, y = frame()
         if target:
             require(target in [*EDITS, *LINKS, "back", "read-all", "dismiss-group"] and target in boxes, "not a navigation target")
             l, t, r, b = boxes[target]
@@ -672,14 +731,53 @@ scale = 1.0
 
     page("overview")
     for key in ("logout", "restart"):
+        page("overview", "session-link")
+        page("session-page")
         hit(key)
         until(lambda: "confirm-banner" in frame()[1], f"{key} confirmation")
         toggle(False)
         toggle(True)
         page("overview")
         require("confirm-banner" not in frame()[1], "confirmation survived dismissal")
+    def locks(idle, lid):
+        def match():
+            state = json.loads(run(BIN / "rustictl", "status", "--json"))
+            return state["caffeine_active"] == idle and state["lid_awake_active"] == lid
+        until(match, f"expected Caffeine={idle}, Lid Awake={lid}")
+
+    def width(key):
+        box = frame()[1][key]
+        return box[2] - box[0]
+
+    locks(False, False)
+    off = width("awake-status")
+    hit("caffeine")
+    locks(True, False)
+    hit("lid-awake")
+    locks(True, True)
+    hit("caffeine")
+    locks(False, True)
     hit("caffeine", 273)
     hit("back")
+    locks(False, True)
+    hit("caffeine", 273)
+    hit("duration-15")
+    locks(True, True)
+    toggle(False)
+    toggle(True)
+    page("overview")
+    locks(True, True)
+    require(width("awake-status") > off * 2, "Caffeine end time missing")
+    hit("lid-awake")
+    locks(True, False)
+    hit("caffeine")
+    locks(False, False)
+    until(lambda: width("awake-status") == off, "Caffeine timer not cleared")
+    expected = ["held idle", "held handle-lid-switch:sleep", "released idle", "held idle",
+                "released handle-lid-switch:sleep", "released idle"]
+    until(lambda: (work / "logind.log").read_text().splitlines() == expected, "private lock lifetimes")
+    print("Caffeine and Lid Awake: direct clicks, independent locks, duration, reopen and cancel: OK")
+    quiet_off = width("timed")
     hit("dnd", 273)
     hit("duration-15")
     def quiet():
@@ -689,24 +787,32 @@ scale = 1.0
     toggle(False)
     toggle(True)
     page("overview")
-    require(quiet() and "timed" in frame()[1], "timed DND not restored on reopen")
+    require(quiet() and width("timed") > quiet_off * 2, "timed DND not restored on reopen")
     hit("dnd")
     until(lambda: not quiet(), "normal toggle cancels timed DND")
     print("Session: guarded logout/restart; Caffeine picker, timed DND, reopen and cancel: OK")
-    for link, detail in zip(LINKS, DETAILS):
-        page("overview", link)
-        page(detail, "back")
+    for name in PAGES:
+        page("overview", f"{name}-link")
+        page(f"{name}-page", "back")
+    for name in DEVICES:
+        page("overview", "session-link")
+        page("session-page", f"{name}-link")
+        page(f"{name}-page", "back")
 
-    def check_switch(accent, foreground):
-        # Scroll into Motion/Laptop on the private output. Only mark the outline,
-        # leaving the track painted by the actual GTK theme and Rusti stylesheet.
-        page("settings-page")
-        image, _, x, y = frame()
+    def scroll_settings(delta):
+        image, boxes, x, y = frame()
+        require("settings-page" in boxes, "scroll outside Settings")
         pointer._wire(5, 1, pointer._args(pointer._now(), x + image.width // 2, y + image.height // 2, *SIZE))
         pointer._wire(5, 4)
         time.sleep(0.08)
-        pointer._wire(5, 3, pointer._args(pointer._now(), 0, 52 * 256))
+        pointer._wire(5, 3, pointer._args(pointer._now(), 0, (delta * 256) & 0xffffffff))
         pointer._wire(5, 4)
+        time.sleep(.25)
+
+    def check_switch(accent, foreground):
+        # Leave the switch track painted by GTK and the actual theme.
+        page("settings-page")
+        scroll_settings(52)
 
         def matches():
             image = frame()[0]
@@ -778,7 +884,7 @@ scale = 1.0
         # During resize Umbriel can report the new y with the old buffer height.
         # Sample only a bottom-aligned frame; page() checks the result again.
         panel = popup()
-        if not panel or panel["y"] + panel["h"] != SIZE[1] - 12:
+        if not panel or panel["y"] + panel["h"] != SIZE[1] - 28:
             return False
         return ("media-title" in frame(panel)[1]) == expected
 
@@ -845,7 +951,8 @@ scale = 1.0
     send("Silent.App")
     until(lambda: counters()["notification_unread"] == 3, "interleaved history")
     toggle(True)
-    page("overview", "history-link")
+    page("overview", "session-link")
+    page("session-page", "history-link")
     until(lambda: "app-group" in frame()[1], "app group heading")
     require(counters()["notification_unread"] == 3, "opening must not read unseen items")
     page("history-page", "dismiss-group")
@@ -1011,4 +1118,4 @@ if __name__ == "__main__":
         signal.signal(sig, interrupted)
     with tempfile.TemporaryDirectory(prefix="cc-", dir=os.environ.get("TMPDIR")) as tmp, ExitStack() as cleanup:
         check(Path(tmp).resolve(), cleanup)
-    print("Control Center: 1080p overview, Settings, five other detail pages, Back, reopen and private media: OK")
+    print("Control Center: 1080p overview, Settings, six other detail pages, Back, reopen and private media: OK")

@@ -49,7 +49,8 @@ pub enum UiAction {
     Notification(rusti_services::notifications::NotificationCommand),
     History(bool),
     /// Toggle the Calendar popup anchored to the clock.
-    ToggleCalendar,
+    ToggleCalendar(u64),
+    Focus(Option<bool>, Option<u16>),
     /// Notify the daemon that collapsible group visibility changed so it can
     /// recompute `metrics_active_tx` across all active monitor bars.
     MetricsVisibilityChanged,
@@ -396,7 +397,35 @@ impl WidgetView {
     }
 }
 
+#[derive(Default)]
+struct ClockPrivacy {
+    presenting: std::cell::Cell<bool>,
+    preview: glib::WeakRef<Label>,
+}
+
+impl ClockPrivacy {
+    fn event(&self, lookup: impl FnOnce() -> Option<String>) -> Option<String> {
+        if self.presenting.get() {
+            None
+        } else {
+            lookup()
+        }
+    }
+
+    fn set_presenting(&self, active: bool) -> bool {
+        if self.presenting.replace(active) == active {
+            return false;
+        }
+        // A custom tooltip can remain mapped while the pointer is stationary.
+        if active && let Some(label) = self.preview.upgrade() {
+            label.set_text("");
+        }
+        true
+    }
+}
+
 struct ClockWidgets {
+    privacy: Rc<ClockPrivacy>,
     button: Button,
     label: Label,
 }
@@ -443,6 +472,8 @@ struct DockContainer {
 
 /// Per-monitor GTK4 layer-shell window hosting the minimal vertical left bar.
 pub struct BarWindow {
+    // Connector names may arrive late or be reused after a reconnect.
+    pub(crate) instance: u64,
     window: ApplicationWindow,
     root: CenterBox,
     start_box: GtkBox,
@@ -461,6 +492,7 @@ pub struct BarWindow {
     clock_widgets: Vec<ClockWidgets>,
     workspace_containers: Vec<GtkBox>,
     workspace_icons: Rc<RefCell<HashMap<String, Vec<String>>>>,
+    pub(crate) previews: Rc<crate::dock::previews::Previews>,
     dock_containers: Vec<DockContainer>,
     status_widgets: Vec<StatusWidgets>,
     metrics_widgets: Vec<SystemMetricsWidgets>,
@@ -478,6 +510,13 @@ pub struct BarWindow {
     icon_cache: DockIconCache<gdk::Texture>,
 }
 
+pub(crate) fn inset(config: &Config) -> i32 {
+    if config.appearance.profile == rusti_core::config::ColorProfile::Ink {
+        6
+    } else {
+        0
+    }
+}
 impl BarWindow {
     /// Creates a layer-shell left bar window bound to `monitor`.
     #[must_use]
@@ -497,6 +536,7 @@ impl BarWindow {
         if gtk4_layer_shell::is_supported() {
             window.init_layer_shell();
             window.set_namespace(Some("rusti-bar"));
+            window.set_margin(Edge::Left, inset(config));
             window.set_layer(Layer::Top);
             window.set_monitor(Some(monitor));
             window.set_anchor(Edge::Left, true);
@@ -554,6 +594,11 @@ impl BarWindow {
             end_box,
             recording,
             recording_label,
+            instance: {
+                use std::sync::atomic::{AtomicU64, Ordering};
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            },
             output_name,
             bar_config: config.bar.clone(),
             dock_config: config.dock.clone(),
@@ -565,6 +610,7 @@ impl BarWindow {
             clock_widgets: Vec::new(),
             workspace_containers: Vec::new(),
             workspace_icons: Rc::default(),
+            previews: Rc::default(),
             dock_containers: Vec::new(),
             status_widgets: Vec::new(),
             metrics_widgets: Vec::new(),
@@ -627,6 +673,9 @@ impl BarWindow {
         desktop_index: &DesktopIndex,
     ) {
         let width = config.bar.clamped_width() as i32;
+        if self.window.is_layer_window() {
+            self.window.set_margin(Edge::Left, inset(config));
+        }
         self.window.set_default_size(width, -1);
         self.root.set_width_request(width);
         self.window.queue_resize();
@@ -742,13 +791,22 @@ impl BarWindow {
         remember_services(&mut self.last_services, state, any_changed);
     }
 
+    pub(crate) fn set_presenting(&self, active: bool) {
+        for clock in &self.clock_widgets {
+            if clock.privacy.set_presenting(active) {
+                clock.button.trigger_tooltip_query();
+            }
+        }
+    }
+
     pub(crate) fn bind_calendar(&self, calendar: &Rc<crate::reminders::Controller>) {
         for clock in &self.clock_widgets {
             let weak = Rc::downgrade(calendar);
+            let privacy = clock.privacy.clone();
             clock
                 .button
                 .connect_query_tooltip(move |button, _, _, _, tooltip| {
-                    let Some(next) = weak.upgrade().and_then(|c| c.next_event()) else {
+                    let Some(next) = privacy.event(|| weak.upgrade()?.next_event()) else {
                         return false;
                     };
                     let date = button.tooltip_text().unwrap_or_default();
@@ -758,6 +816,7 @@ impl BarWindow {
                         .ellipsize(pango::EllipsizeMode::End)
                         .css_classes(["icloud-next"])
                         .build();
+                    privacy.preview.set(Some(&label));
                     tooltip.set_custom(Some(&label));
                     true
                 });
@@ -978,12 +1037,17 @@ impl BarWindow {
                 button.add_css_class("clock-btn");
 
                 let tx = self.action_tx.clone();
+                let instance = self.instance;
                 button.connect_clicked(move |_| {
-                    send_ui_action(&tx, UiAction::ToggleCalendar);
+                    send_ui_action(&tx, UiAction::ToggleCalendar(instance));
                 });
 
                 container.append(&button);
-                self.clock_widgets.push(ClockWidgets { button, label });
+                self.clock_widgets.push(ClockWidgets {
+                    button,
+                    label,
+                    privacy: Rc::default(),
+                });
             }
             ModuleId::Workspaces => {
                 let ws_box = GtkBox::new(Orientation::Vertical, 2);
@@ -1747,6 +1811,7 @@ impl BarWindow {
                 button.set_focusable(false);
                 let tooltip = dock_entry_tooltip(entry);
                 button.set_tooltip_text(Some(&tooltip));
+                self.previews.bind_hover(&button, entry);
                 button.add_css_class("dock-item");
                 if entry.running {
                     button.add_css_class("running");
@@ -2092,6 +2157,19 @@ fn send_ui_action(tx: &async_channel::Sender<UiAction>, action: UiAction) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_privacy_blocks_lookup_until_presentation_ends() {
+        let gate = ClockPrivacy::default();
+        let event = || Some(String::from("Test appointment"));
+        assert_eq!(gate.event(event), event());
+        assert!(gate.set_presenting(true));
+        assert!(!gate.set_presenting(true));
+        assert_eq!(gate.event(|| panic!("read private agenda")), None);
+        assert!(gate.set_presenting(false));
+        assert_eq!(gate.event(event), event());
+        assert_eq!(gate.event(|| None), None);
+    }
 
     #[test]
     fn workspace_preview_icons_merge_aliases_and_follow_a_rescan() {

@@ -10,9 +10,159 @@ use std::{
 };
 
 use gtk4::glib;
-use rusti_umbriel::{UmbrielAction, UmbrielClient, Workspace};
+use rusti_umbriel::{UmbrielAction, UmbrielClient, Window, Workspace};
 
-use super::{backend::Result, sources::project_spawn_action};
+use super::{
+    backend::Result,
+    model::{Item, Target},
+    sources::project_spawn_action,
+};
+
+pub(super) fn projects(config: &super::LauncherConfig) -> Vec<Item> {
+    let mut rows = super::sources::project_items(&config.projects);
+    rows.extend(presets());
+    rows
+}
+
+pub(super) fn unique_project<'a>(rows: &'a [Item], name: &str) -> Option<&'a Item> {
+    if name.trim().is_empty() {
+        return None;
+    }
+    let mut found = rows.iter().filter(
+        |row| matches!(&row.target, Target::Project { workspace, .. } if workspace == name),
+    );
+    let item = found.next()?;
+    found.next().is_none().then_some(item)
+}
+
+const CHANGED: &str = "Space changed or ambiguous. Refresh Spaces.";
+
+/// Same compact UTF-8 array as Desk. Include all arguments, even those hidden
+/// behind the same program label. Never put arguments in a control request.
+fn fingerprint(item: &Item) -> Result<String> {
+    let Target::Project {
+        workspace,
+        path,
+        command,
+        apps,
+    } = &item.target
+    else {
+        return Err(CHANGED);
+    };
+    let bytes = serde_json::to_vec(&("rusti-space-v1", workspace, &item.name, path, command, apps))
+        .map_err(|_| CHANGED)?;
+    let mut digest = glib::Checksum::new(glib::ChecksumType::Sha256).ok_or(CHANGED)?;
+    digest.update(&bytes);
+    digest.string().ok_or(CHANGED)
+}
+
+pub(super) struct Revision {
+    file: PathBuf,
+    expected: String,
+}
+
+impl Revision {
+    pub(super) fn new(item: &Item, file: &Path, expected: Option<&str>) -> Result<Self> {
+        let stamp = fingerprint(item)?;
+        if expected.is_some_and(|value| value != stamp) {
+            return Err(CHANGED);
+        }
+        Ok(Self {
+            file: file.into(),
+            expected: stamp,
+        })
+    }
+
+    fn verify(&self, name: &str) -> Result<()> {
+        let config = match read_definition(&self.file, 1048576, false)? {
+            Some(data) => {
+                toml::from_str::<rusti_core::config::Config>(
+                    std::str::from_utf8(&data).map_err(|_| CHANGED)?,
+                )
+                .map_err(|_| CHANGED)?
+                .launcher
+            }
+            None => super::LauncherConfig::default(),
+        };
+        let mut rows = super::sources::project_items(&config.projects);
+        rows.extend(checked_presets()?);
+        let current = unique_project(&rows, name).ok_or(CHANGED)?;
+        if fingerprint(current)? != self.expected {
+            return Err(CHANGED);
+        }
+        Ok(())
+    }
+
+    async fn recheck(self, name: String) -> Result<()> {
+        tokio::task::spawn_blocking(move || self.verify(&name))
+            .await
+            .map_err(|_| CHANGED)?
+    }
+}
+
+fn read_definition(path: &Path, limit: u64, private: bool) -> Result<Option<Vec<u8>>> {
+    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+    use std::{fs::File, io::Read, os::unix::fs::MetadataExt};
+    let fd = match openat2(
+        CWD,
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    ) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(_) => return Err(CHANGED),
+    };
+    let file = File::from(fd);
+    let meta = file.metadata().map_err(|_| CHANGED)?;
+    if !meta.is_file()
+        || meta.len() > limit
+        || meta.nlink() != 1
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || (if private {
+            meta.mode() & 0o777 != 0o600
+        } else {
+            meta.mode() & 0o022 != 0
+        })
+    {
+        return Err(CHANGED);
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| CHANGED)?;
+    if bytes.len() as u64 > limit {
+        return Err(CHANGED);
+    }
+    Ok(Some(bytes))
+}
+
+// A reservation spans all awaits. Cancellation or an error drops it as well.
+// No mutex is held across an IPC call.
+static STARTING: Mutex<std::collections::BTreeSet<String>> =
+    Mutex::new(std::collections::BTreeSet::new());
+struct Reservation(String);
+impl Reservation {
+    fn acquire(name: &str) -> Result<Self> {
+        if !STARTING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.to_string())
+        {
+            return Err("Workspace is already starting");
+        }
+        Ok(Self(name.to_string()))
+    }
+}
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        STARTING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
 
 /// How long a workspace without windows still counts as opening after its launch.
 const OPENING: Duration = Duration::from_secs(10);
@@ -51,11 +201,55 @@ fn recent() -> std::sync::MutexGuard<'static, Recent> {
 
 /// Opens the project and returns a message when some of its applications did not start.
 pub(super) async fn open(
+    target: Target,
+    index: Option<usize>,
+    client: Option<UmbrielClient>,
+    check: Option<Revision>,
+) -> Result<Option<String>> {
+    let Target::Project {
+        path,
+        command,
+        workspace,
+        apps,
+    } = target
+    else {
+        return Err(CHANGED);
+    };
+    let mut commands = vec![command];
+    commands.extend(apps);
+    if let Some(i) = index {
+        if i >= commands.len() {
+            return Err("Unknown project application");
+        }
+        commands = vec![commands.swap_remove(i)];
+    }
+    if workspace.is_empty() {
+        return launch(path, commands, workspace, client, index.is_some(), None).await;
+    }
+    let _reservation = Reservation::acquire(&workspace)?;
+    let check = check.ok_or(CHANGED)?;
+    tokio::time::timeout(
+        Duration::from_secs(4),
+        launch(
+            path,
+            commands,
+            workspace,
+            client,
+            index.is_some(),
+            Some(check),
+        ),
+    )
+    .await
+    .map_err(|_| "Workspace launch timed out")?
+}
+
+async fn launch(
     path: PathBuf,
     commands: Vec<Vec<String>>,
     workspace: String,
     client: Option<UmbrielClient>,
     restore_one: bool,
+    check: Option<Revision>,
 ) -> Result<Option<String>> {
     let client = client.ok_or("Compositor unavailable")?;
     let switch = UmbrielAction::WorkspaceOpen {
@@ -67,7 +261,23 @@ pub(super) async fn open(
             .workspaces()
             .await
             .map_err(|_| "Compositor unavailable")?;
-        if occupied(&current, &workspace) || recent().contains(&workspace, Instant::now()) {
+        let opening = recent().contains(&workspace, Instant::now());
+        let mut in_use = occupied(&current, &workspace);
+        // Inspecting a project from its own empty workspace maps Desk there.
+        // On inconsistent snapshots or IPC errors prefer avoiding duplicate launches.
+        if in_use
+            && !opening
+            && let Some(ws) = current
+                .iter()
+                .find(|ws| ws.named && ws.name == workspace && ws.window_count == 1)
+            && let Ok(windows) = client.windows().await
+        {
+            in_use = !desk_only(ws, &windows);
+        }
+        if in_use || opening {
+            if let Some(check) = check {
+                check.recheck(workspace.clone()).await?;
+            }
             return client
                 .send_action(switch)
                 .await
@@ -81,11 +291,19 @@ pub(super) async fn open(
     let plan = tokio::task::spawn_blocking(move || plan(&path, &commands))
         .await
         .map_err(|_| "Project launch worker failed")??;
+    if let Some(check) = check {
+        check.recheck(workspace.clone()).await?;
+    }
     if !workspace.is_empty() {
         client
             .send_action(switch)
             .await
             .map_err(|_| "Compositor rejected action")?;
+    }
+    // If IPC times out after the compositor accepted a spawn, a retry
+    // must not duplicate it while its window is still mapping.
+    if !workspace.is_empty() && plan.iter().any(|(_, action)| action.is_some()) {
+        recent().insert(workspace.clone(), Instant::now());
     }
     let mut failed = Vec::new();
     for (name, action) in plan {
@@ -108,6 +326,11 @@ fn occupied(workspaces: &[Workspace], name: &str) -> bool {
     workspaces
         .iter()
         .any(|ws| ws.named && ws.name == name && ws.window_count > 0)
+}
+
+fn desk_only(ws: &Workspace, windows: &[Window]) -> bool {
+    let mut rows = windows.iter().filter(|w| w.workspace == ws.id);
+    rows.next().is_some_and(|w| w.app_id == "org.rusti.Desk") && rows.next().is_none()
 }
 
 /// Pairs each program name with its spawn action, or `None` when the program does not exist.
@@ -211,40 +434,44 @@ mod tests {
 
 /// Desk presets are declarative and never contain executable names or shell commands.
 pub(super) fn presets() -> Vec<super::model::Item> {
-    use std::{
-        fs::File,
-        io::Read,
-        os::unix::fs::{MetadataExt, OpenOptionsExt},
+    checked_presets().unwrap_or_default()
+}
+
+fn checked_presets() -> Result<Vec<Item>> {
+    let path = super::folders::state_dir().join("desk-projects.json");
+    let Some(bytes) = read_definition(&path, 65536, true)? else {
+        return Ok(Vec::new());
     };
-    let dir = super::folders::state_dir();
-    if !super::folders::check_directory(&dir, false) {
-        return Vec::new();
-    }
-    let mut data = Vec::new();
-    let Ok(f) = File::options()
-        .read(true)
-        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
-        .open(dir.join("desk-projects.json"))
-    else {
-        return Vec::new();
-    };
-    if !f.metadata().is_ok_and(|m| {
-        m.is_file()
-            && m.mode() & 0o777 == 0o600
-            && m.uid() == rustix::process::geteuid().as_raw()
-            && m.len() <= 65536
-    }) || f.take(65537).read_to_end(&mut data).is_err()
+    let rows = serde_json::from_slice::<Vec<Preset>>(&bytes).map_err(|_| CHANGED)?;
+    if rows.len() > 32
+        || rows.iter().any(|(_, _, apps)| {
+            apps.is_empty()
+                || apps.len() > 3
+                || apps
+                    .iter()
+                    .any(|a| !matches!(a.as_str(), "Terminal" | "Editor" | "Files"))
+        })
     {
-        return Vec::new();
+        return Err(CHANGED);
     }
-    parse_presets(&data)
+    let count = rows.len();
+    let result = preset_items(rows);
+    if result.len() != count {
+        return Err(CHANGED);
+    }
+    Ok(result)
 }
 
 type Preset = (String, String, Vec<String>);
+#[cfg(test)]
 fn parse_presets(data: &[u8]) -> Vec<super::model::Item> {
     let Ok(rows) = serde_json::from_slice::<Vec<Preset>>(data) else {
         return Vec::new();
     };
+    preset_items(rows)
+}
+
+fn preset_items(rows: Vec<Preset>) -> Vec<Item> {
     let projects: Vec<_> = rows
         .into_iter()
         .take(32)
@@ -285,4 +512,152 @@ fn desk_only_accepts_named_applications() {
     let rows=parse_presets(br#"[["Demo","/tmp",["Terminal","Editor"]],["Reject","/tmp",["sh"]],["Bad name","/tmp",["Files"]]]"#);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].name, "Demo");
+}
+
+/// Read metadata only. A gitdir pointer must refer to a real worktree record
+/// whose backlink names this exact checkout. No Git invocation or repo config.
+pub(super) fn branch(dir: &Path) -> Option<String> {
+    let dir = dir.canonicalize().ok()?;
+    let dot = dir.join(".git");
+    let metadata = dot.symlink_metadata().ok()?;
+    let git = if metadata.is_dir() {
+        dot
+    } else if metadata.is_file() {
+        let pointer = metadata_line(&dot)?;
+        let record = dir.join(pointer.strip_prefix("gitdir: ")?);
+        let record = record.canonicalize().ok()?;
+        if !record.parent()?.ends_with("worktrees") || !super::folders::safe_directory(&record) {
+            return None;
+        }
+        let back = metadata_line(&record.join("gitdir"))?;
+        // Git can write relative links in both directions.
+        let back = record.join(back);
+        if back.canonicalize().ok()? != dot || metadata_line(&record.join("commondir"))? != "../.."
+        {
+            return None;
+        }
+        record
+    } else {
+        return None;
+    };
+    let bytes = read_definition(&git.join("HEAD"), 512, false).ok()??;
+    let value = std::str::from_utf8(&bytes)
+        .ok()?
+        .trim_end_matches(['\r', '\n']);
+    if let Some(name) = value.strip_prefix("ref: refs/heads/") {
+        return (!name.is_empty() && !name.chars().any(char::is_control)).then(|| name.to_owned());
+    }
+    (matches!(value.len(), 40 | 64) && value.bytes().all(|c| c.is_ascii_hexdigit()))
+        .then(|| value[..10].to_owned())
+}
+
+fn metadata_line(path: &Path) -> Option<String> {
+    let bytes = read_definition(path, 4096, false).ok()??;
+    let text = std::str::from_utf8(&bytes)
+        .ok()?
+        .trim_end_matches(['\r', '\n']);
+    (!text.is_empty() && !text.chars().any(char::is_control)).then(|| text.to_owned())
+}
+
+#[test]
+fn separate_worktree_heads_require_matching_backlinks() -> std::io::Result<()> {
+    use std::fs;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    for name in ["app", "app-alt"] {
+        let dir = root.join(name);
+        let rec = root.join("main/.git/worktrees").join(name);
+        fs::create_dir_all(&rec)?;
+        fs::create_dir(&dir)?;
+        fs::write(dir.join(".git"), format!("gitdir: {}\n", rec.display()))?;
+        fs::write(rec.join("gitdir"), format!("{}/.git\n", dir.display()))?;
+        fs::write(rec.join("commondir"), "../..\n")?;
+        fs::write(rec.join("HEAD"), format!("ref: refs/heads/{name}\n"))?;
+        assert_eq!(branch(&dir).as_deref(), Some(name));
+    }
+    fs::copy(root.join("app/.git"), root.join("app-alt/.git"))?;
+    assert_eq!(branch(&root.join("app-alt")), None);
+    Ok(())
+}
+
+#[test]
+fn preview_reads_only_a_bounded_local_branch() {
+    use std::{fs, os::unix::fs::symlink};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::create_dir(dir.join(".git")).unwrap();
+    let head = dir.join(".git/HEAD");
+    fs::write(&head, "ref: refs/heads/dev/demo\n").unwrap();
+    assert_eq!(branch(dir).as_deref(), Some("dev/demo"));
+    fs::write(&head, "ref: refs/heads/demo\nextra").unwrap();
+    assert!(branch(dir).is_none());
+    fs::write(&head, format!("ref: refs/heads/{}", "a".repeat(513))).unwrap();
+    assert!(branch(dir).is_none());
+    fs::rename(&head, dir.join("other")).unwrap();
+    fs::write(dir.join("other"), "ref: refs/heads/demo").unwrap();
+    symlink("../other", &head).unwrap();
+    assert!(branch(dir).is_none());
+}
+
+#[test]
+fn spaces_require_an_exact_unique_named_project() {
+    let projects =
+        || parse_presets(br#"[["Demo","/tmp",["Terminal"]],["Demo2","/tmp",["Files"]]]"#);
+    let Some(Target::Project { command, .. }) =
+        unique_project(&projects(), "Demo").map(|item| item.target.clone())
+    else {
+        panic!("missing preset")
+    };
+    assert_eq!(command, ["foot"]);
+    for input in ["", " ", "Dem", "demo", "Demo; true", "Demo2\n"] {
+        assert!(unique_project(&projects(), input).is_none());
+    }
+    let mut twice = projects();
+    twice.extend(projects());
+    assert!(unique_project(&twice, "Demo").is_none());
+}
+
+#[test]
+fn inspecting_a_project_does_not_count_as_starting_it() {
+    let workspace = Workspace {
+        id: "atlas".into(),
+        ..Workspace::default()
+    };
+    let desk = Window {
+        workspace: "atlas".into(),
+        app_id: "org.rusti.Desk".into(),
+        ..Window::default()
+    };
+    let term = Window {
+        workspace: "atlas".into(),
+        app_id: "foot".into(),
+        ..Window::default()
+    };
+    assert!(desk_only(&workspace, std::slice::from_ref(&desk)));
+    assert!(!desk_only(&workspace, &[]));
+    assert!(!desk_only(&workspace, std::slice::from_ref(&term)));
+    assert!(!desk_only(&workspace, &[desk, term]));
+}
+
+#[test]
+fn revision_covers_hidden_args_and_matches_desk() {
+    let mut rows = parse_presets(br#"[["Demo","/tmp",["Terminal","Editor"]]]"#);
+    let before = fingerprint(&rows[0]).expect("revision");
+    assert_eq!(
+        before,
+        "fb5946486962a2302956cc5a435768557cbbaa2c40f6964b0a7be19151428bf7"
+    );
+    if let Target::Project { apps, .. } = &mut rows[0].target {
+        apps[0].push("another".into());
+    }
+    assert!(Revision::new(&rows[0], Path::new("/tmp/unused"), Some(&before)).is_err());
+}
+
+#[test]
+fn a_reservation_blocks_only_its_workspace_and_releases_on_drop() {
+    let first = Reservation::acquire("fixture-a").expect("first");
+    assert!(Reservation::acquire("fixture-a").is_err());
+    let _second = Reservation::acquire("fixture-b").expect("second");
+    drop(first);
+    assert!(Reservation::acquire("fixture-a").is_ok());
 }

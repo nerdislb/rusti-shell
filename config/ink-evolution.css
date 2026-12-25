@@ -1,0 +1,119 @@
+/* Ink Evolution — append after style.css. Uses the active palette. */
+@define-color ie_panel mix(@rusti_bg, @rusti_surface, 0.39);
+@define-color ie_tile mix(@rusti_surface, @rusti_surface_hover, 0.44);
+@define-color ie_active mix(@rusti_surface_hover, @rusti_accent, 0.08);
+@define-color ie_light mix(@rusti_accent, @rusti_fg, 0.12);
+
+/* Paint inside the 36 px allocation. No outer borders or wider input zone. */
+.rusti-bar { background: transparent; box-shadow: none; }
+.rusti-bar .bar-root {
+    background: alpha(@ie_panel, 0.96);
+    box-shadow: inset 0 0 0 1px @rusti_border;
+    border-radius: 14px;
+    margin: 6px 0;
+}
+.rusti-bar .clock { font-size: 18px; font-weight: 600; letter-spacing: 0; }
+.rusti-bar .workspace { border-radius: 9px; font-size: 12px; }
+.rusti-bar .workspace.focused { background: @ie_light; color: @rusti_bg; }
+.rusti-bar .dock-item { min-width: 24px; padding: 4px; border-radius: 9px; }
+.rusti-bar .dock-item.running {
+    background: transparent;
+    box-shadow: inset 2px 0 @rusti_muted;
+}
+.rusti-bar .dock-item:hover { background: @ie_tile; }
+.rusti-bar .dock-item.focused {
+    background: @ie_active;
+    box-shadow: inset 3px 0 @ie_light, inset 0 0 8px alpha(@rusti_accent, 0.12);
+}
+.rusti-bar .status-btn:hover, .rusti-bar .group-toggle:hover,
+.rusti-bar .tray-btn:hover { background: @ie_active; }
+
+.rusti-launcher .palette, .rusti-control-center .rusti-popup,
+.rusti-calendar .rusti-popup, .rusti-widget-dashboard .rusti-popup {
+    background: alpha(@ie_panel, 0.97);
+    border: 1px solid @rusti_border;
+    border-radius: 13px;
+    box-shadow: inset 0 1px alpha(@rusti_fg, 0.035);
+}
+.rusti-launcher entry { font-size: 22px; caret-color: @ie_light; }
+.rusti-launcher .search-line { min-height: 66px; }
+.rusti-launcher .result { font-size: 15px; border-radius: 9px; }
+.rusti-launcher .result.chosen {
+    background: @ie_active;
+    box-shadow: inset 3px 0 @ie_light;
+}
+.rusti-launcher .source.chosen { background: @ie_tile; color: @ie_light; }
+.rusti-launcher .keycap { background: @ie_tile; border-radius: 5px; }
+.rusti-launcher .preview { background: @ie_tile; border-radius: 9px; }
+.rusti-launcher .footer { min-height: 48px; }
+.rusti-control-center .cc-heading {
+    font-family: "Adwaita Sans", sans-serif;
+    font-size: 15px; font-weight: 650; letter-spacing: 0;
+}
+.rusti-control-center .cc-overview .cc-value {
+    font: 13px "Adwaita Sans"; font-feature-settings: "tnum";
+}
+.rusti-control-center .cc-radio, .rusti-control-center .cc-toggle {
+    background: @ie_tile; border-radius: 9px; border-color: transparent;
+}
+.rusti-control-center .cc-radio.active, .rusti-control-center .cc-toggle.active {
+    background: @ie_active; border-color: transparent;
+}
+.rusti-control-center .cc-radio .cc-toggle { background: transparent; }
+.rusti-control-center .cc-toggle:hover,
+.rusti-control-center .cc-radio .cc-toggle:hover { background: alpha(@ie_light,0.14); }
+.rusti-control-center .cc-overview .cc-toggle-sub { color: @rusti_muted; }
+.rusti-control-center .cc-overview .cc-slider trough {
+    min-height: 6px; background: @ie_active; border-radius: 4px;
+}
+.rusti-control-center .cc-overview .cc-slider highlight,
+.rusti-control-center .cc-overview .cc-slider slider {
+    background: @ie_light; border: none; box-shadow: none;
+}
+.rusti-control-center .cc-overview .cc-slider slider {
+    min-width: 14px; min-height: 14px; border-radius: 50%;
+}
+.rusti-control-center .cc-overview .cc-player { background: @ie_tile; border-radius: 9px; }
+.rusti-control-center .cc-player .cc-media-title { font-size: 16px; font-weight: 650; }
+.rusti-control-center .cc-player .cc-media-artist { color: @rusti_muted; }
+.rusti-control-center .cc-player .cc-media-btn { color: @ie_light; }
+.rusti-control-center .cc-player .cc-media-play { background: @ie_light; color: @rusti_bg; }
+.rusti-control-center .cc-overview .cc-session { background: @ie_tile; border-radius: 9px; }
+
+/* Ink Evolution layout */
+.rusti-control-center .cc-overview { padding: 18px 22px; }
+.rusti-control-center .cc-heading.ie-time {
+    font: 550 42px "EB Garamond"; margin: 0; letter-spacing: 0;
+}
+.rusti-control-center .ie-date { font-size: 15px; color: @rusti_muted; margin-bottom: 10px; }
+.rusti-control-center .ie-circle {
+    padding: 8px; min-width: 20px; min-height: 20px; border-radius: 50%;
+    background: @ie_tile; border: 0; box-shadow: none;
+}
+.rusti-control-center .ie-circle:hover { background: @ie_active; }
+.rusti-control-center .cc-overview .cc-radio .cc-toggle,
+.rusti-control-center .ie-pair .cc-toggle { min-height: 58px; }
+.rusti-control-center .cc-overview .cc-toggle-title { font-size: 14px; font-weight: 620; }
+.rusti-control-center .cc-overview .cc-toggle-sub { font-size: 12px; }
+.rusti-control-center .cc-overview .cc-slider { margin: 5px 0; }
+.rusti-control-center .cc-overview .cc-player { padding: 12px; }
+.rusti-control-center .ie-battery {
+    padding: 16px 2px; margin-top: 6px; border-top: 1px solid @rusti_border;
+}
+.rusti-control-center .ie-battery image { color: @ie_light; }
+.rusti-control-center .cc-overview .cc-desk {
+    min-height: 32px; padding: 10px 16px; background: @ie_active; border-radius: 9px;
+    color: @rusti_fg; font-size: 16px; font-weight: 600;
+}
+.rusti-control-center .cc-desk image { color: @ie_light; }
+.rusti-control-center .cc-overview .cc-desk:hover { background: alpha(@ie_light,0.27); }
+.rusti-launcher .ie-title { font-size: 22px; font-weight: 650; }
+.rusti-launcher .ie-folder { background: @ie_active; color: @ie_light; border-radius: 9px; padding: 10px; }
+.rusti-launcher .ie-branch { margin-top: 8px; color: @ie_light; }
+.rusti-launcher .ie-open { background: @ie_light; color: @rusti_bg; padding: 7px 14px; border-radius: 9px; font-weight: 600; }
+.rusti-launcher .ie-open:hover { background: @rusti_fg; color: @rusti_bg; }
+.rusti-control-center .ie-circle, .rusti-control-center .ie-circle image { color: @rusti_fg; }
+.rusti-control-center .ie-circle:hover image { color: @ie_light; }
+.rusti-control-center .cc-art { min-width: 74px; min-height: 74px; padding: 4px; background: @ie_active; border-radius: 9px; }
+.rusti-launcher .ie-open:disabled { opacity: 0.52; }
+.rusti-control-center .cc-session-page .cc-session-btn label { font-size: 11px; }

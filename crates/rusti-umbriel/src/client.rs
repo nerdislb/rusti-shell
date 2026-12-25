@@ -11,7 +11,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::watch;
 
-use crate::protocol::{UmbrielAction, UmbrielEvent, Workspace};
+use crate::protocol::{UmbrielAction, UmbrielEvent, Window, Workspace};
 
 /// Maximum permitted byte length (excluding newline) of a single IPC JSON line.
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
@@ -143,6 +143,12 @@ impl UmbrielClient {
     /// Reads the current workspaces once, for decisions that must not use an older event snapshot.
     pub async fn workspaces(&self) -> Result<Vec<Workspace>, UmbrielError> {
         let reply = self.request("{\"cmd\":\"workspaces\"}\n").await?;
+        Ok(serde_json::from_value(reply)?)
+    }
+
+    /// Reads window membership for a one-off workspace occupancy check.
+    pub async fn windows(&self) -> Result<Vec<Window>, UmbrielError> {
+        let reply = self.request("{\"cmd\":\"windows\"}\n").await?;
         Ok(serde_json::from_value(reply)?)
     }
 

@@ -40,6 +40,7 @@ tooltip_format = "%A, %d %B %Y"
 # show_next = true # includes the next title in the clock tooltip
 
 [dock]
+live_previews = true
 pinned = ["foot", "helium", "dev.noctalia.luciole"]
 icon_size = 18
 

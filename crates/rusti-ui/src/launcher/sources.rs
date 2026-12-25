@@ -28,6 +28,7 @@ pub enum SystemAction {
     Lock,
     Suspend,
     Logout,
+    ToggleFocus,
     ToggleDnd,
     ToggleCaffeine,
     ToggleLidAwake,
@@ -43,6 +44,7 @@ impl SystemAction {
             Self::Lock,
             Self::Suspend,
             Self::Logout,
+            Self::ToggleFocus,
             Self::ToggleDnd,
             Self::ToggleCaffeine,
             Self::ToggleLidAwake,
@@ -57,6 +59,7 @@ impl SystemAction {
             Self::Lock => "Lock Screen",
             Self::Suspend => "Suspend System",
             Self::Logout => "Log Out Session",
+            Self::ToggleFocus => "Toggle Focus",
             Self::ToggleDnd => "Toggle Do Not Disturb",
             Self::ToggleCaffeine => "Toggle Caffeine",
             Self::ToggleLidAwake => "Toggle Lid-Awake",
@@ -71,10 +74,11 @@ impl SystemAction {
             Self::Lock => "lock screen swaylock security",
             Self::Suspend => "suspend sleep power",
             Self::Logout => "logout quit session exit",
-            Self::ToggleDnd => "notifications mute quiet dnd",
-            Self::ToggleCaffeine => "caffeine awake idle inhibit",
+            Self::ToggleFocus => "fokus fokusmodus focus concentration calendar privacy",
+            Self::ToggleDnd => "notifications mute quiet dnd nicht stören",
+            Self::ToggleCaffeine => "caffeine awake idle inhibit wachhalten",
             Self::ToggleLidAwake => "lid awake laptop clamshell inhibit",
-            Self::ToggleControlCenter => "control center settings quick toggles",
+            Self::ToggleControlCenter => "control center settings quick toggles kontrollzentrum",
             Self::Reload => "reload config theme css refresh",
         }
     }
@@ -85,6 +89,7 @@ impl SystemAction {
             Self::Lock => "system-lock-screen-symbolic",
             Self::Suspend => "weather-clear-night-symbolic",
             Self::Logout => "system-log-out-symbolic",
+            Self::ToggleFocus => "view-reveal-symbolic",
             Self::ToggleDnd => "notifications-disabled-symbolic",
             Self::ToggleCaffeine => "preferences-desktop-screensaver-symbolic",
             Self::ToggleLidAwake => "computer-symbolic",
@@ -121,7 +126,7 @@ pub fn project_items(projects: &[ProjectShortcutConfig]) -> Vec<Item> {
             } else {
                 p.path.to_string_lossy().into_owned()
             };
-            Item::new(
+            let mut item = Item::new(
                 p.name.trim(),
                 &detail,
                 "folder-symbolic",
@@ -131,7 +136,12 @@ pub fn project_items(projects: &[ProjectShortcutConfig]) -> Vec<Item> {
                     workspace: p.workspace.clone(),
                     apps: p.apps.clone(),
                 },
-            )
+            );
+            if !p.workspace.is_empty() {
+                item.secondary.push(' ');
+                item.secondary.push_str(&super::model::fold(&p.workspace));
+            }
+            item
         })
         .collect()
 }

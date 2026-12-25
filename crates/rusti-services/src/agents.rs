@@ -85,6 +85,7 @@ impl AgentState {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Agent {
     pub address: String,
+    pub space: String,
     pub app: String,
     /// Terminal name, else its place in Herdr, else the folder name. May be empty.
     pub name: String,
@@ -348,6 +349,11 @@ impl Model {
             }
             agents.push(Agent {
                 address: id.clone(),
+                space: terminal
+                    .place
+                    .split_once(" / ")
+                    .map(|(space, _)| space.to_owned())
+                    .unwrap_or_default(),
                 app: status.app.clone(),
                 name: [&terminal.name, &terminal.place, &terminal.folder]
                     .into_iter()

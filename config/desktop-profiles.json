@@ -1,0 +1,74 @@
+[
+  {
+    "app": "mpv",
+    "enabled": true,
+    "background": false,
+    "quiet": false,
+    "private": false,
+    "hide_bar": false,
+    "awake": true
+  },
+  {
+    "app": "vlc",
+    "enabled": true,
+    "background": false,
+    "quiet": false,
+    "private": false,
+    "hide_bar": false,
+    "awake": true
+  },
+  {
+    "app": "org.videolan.VLC",
+    "enabled": true,
+    "background": false,
+    "quiet": false,
+    "private": false,
+    "hide_bar": false,
+    "awake": true
+  },
+  {
+    "app": "steam",
+    "enabled": false,
+    "background": false,
+    "quiet": true,
+    "private": false,
+    "hide_bar": true,
+    "awake": false
+  },
+  {
+    "app": "obs",
+    "enabled": false,
+    "background": true,
+    "quiet": true,
+    "private": true,
+    "hide_bar": false,
+    "awake": false
+  },
+  {
+    "app": "com.obsproject.Studio",
+    "enabled": false,
+    "background": true,
+    "quiet": true,
+    "private": true,
+    "hide_bar": false,
+    "awake": false
+  },
+  {
+    "app": "zoom",
+    "enabled": false,
+    "background": true,
+    "quiet": true,
+    "private": true,
+    "hide_bar": false,
+    "awake": false
+  },
+  {
+    "app": "org.godotengine.Godot",
+    "enabled": false,
+    "background": false,
+    "quiet": true,
+    "private": false,
+    "hide_bar": false,
+    "awake": false
+  }
+]
