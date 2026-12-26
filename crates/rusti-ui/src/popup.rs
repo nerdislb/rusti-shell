@@ -2380,6 +2380,8 @@ fn build_control_center_widgets(
         session_row.append(button);
     }
 
+    guard_session_keys(&window, [&logout_btn, &reboot_btn, &poweroff_btn]);
+
     let confirm_banner = Label::new(None);
     confirm_banner.add_css_class("cc-confirm-banner");
     confirm_banner.set_halign(Align::Center);
@@ -2546,6 +2548,53 @@ fn build_control_center_widgets(
     }
 }
 
+/// GTK repeats Button::activate while Enter is held. Time alone cannot tell
+/// auto-repeat from a second confirmation. Track the physical key across
+/// focus moves, but leave text entry, mouse and AT-SPI activation untouched.
+fn guard_session_keys(window: &ApplicationWindow, actions: [&Button; 3]) {
+    let actions = actions.map(|b| b.downgrade());
+    let keys = EventControllerKey::new();
+    keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    let held = Rc::new(RefCell::new(HashSet::new()));
+    let down = held.clone();
+    keys.connect_key_pressed(move |_, key, code, mods| {
+        use gdk::Key;
+        use glib::Propagation::{Proceed, Stop};
+        if !matches!(
+            key,
+            Key::Return | Key::KP_Enter | Key::space | Key::KP_Space
+        ) {
+            return Proceed;
+        }
+        let fresh = down.borrow_mut().insert(code);
+        let Some(button) = actions
+            .iter()
+            .filter_map(|b| b.upgrade())
+            .find(|b| b.has_focus())
+        else {
+            return Proceed;
+        };
+        if fresh
+            && (mods & gtk4::accelerator_get_default_mod_mask()).is_empty()
+            && button.is_mapped()
+            && button.is_sensitive()
+        {
+            button.emit_clicked();
+        }
+        Stop
+    });
+    let up = held.clone();
+    keys.connect_key_released(move |_, _, code, _| {
+        up.borrow_mut().remove(&code);
+    });
+    window.connect_is_active_notify(move |w| {
+        if !w.is_active() {
+            held.borrow_mut().clear();
+        }
+    });
+    window.add_controller(keys);
+}
+
 fn build_session_button(
     icon_name: &str,
     tooltip: &str,
@@ -2643,6 +2692,11 @@ fn sync_toggle(
         .unwrap_or(if active { "On" } else { "Off" });
     if label.text().as_str() != text {
         label.set_text(text);
+        // Orca observes a Button's pressed state but does not speak this
+        // change. Report only changes of the focused control, never ticks.
+        if button.has_focus() && button.is_mapped() {
+            button.announce(text, gtk4::AccessibleAnnouncementPriority::Medium);
+        }
     }
     access::pressed(button, active);
 }

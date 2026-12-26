@@ -437,17 +437,17 @@ impl DaemonState {
     }
 
     fn suppress_banners(&self) -> bool {
-        self.services.privacy.screen
+        // A locked compositor can hide pixels without removing the content
+        // from the accessibility tree. Drop the surface and discard its toast.
+        !self.services.session_unlocked
+            || self.services.privacy.screen
             || self.capture.recording().is_some()
             || self.config_store.using_fallback()
             || self.profiles.invalid()
     }
 
     fn private_content_allowed(&self) -> bool {
-        self.services.privacy.known
-            && self.services.session_unlocked
-            && !self.suppress_banners()
-            && !self.profiles.private()
+        self.services.privacy.known && !self.suppress_banners() && !self.profiles.private()
     }
 
     fn sync_extensions(&mut self) {
@@ -1596,7 +1596,11 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                 event,
                 ServiceEvent::Privacy(_) | ServiceEvent::SessionUnlocked(_)
             );
+            let locked = matches!(event, ServiceEvent::SessionUnlocked(false));
             let changed = st.services.apply_event(event);
+            if locked && changed {
+                st.close_all_popups();
+            }
             if privacy_update && changed {
                 st.sync_toasts();
             }

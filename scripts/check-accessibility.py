@@ -14,6 +14,19 @@ REGISTRY = "org.a11y.atspi.Registry"
 ACCESS = "org.a11y.atspi.Accessible"
 
 
+# One synthetic sink with read-back. No access to the host sound server.
+OUTPUT_FIXTURE = """
+  set-sink-volume) echo "$3" > "$HOME/volume" ;;
+  --format=json) if [ "$3" = sinks ]; then
+      pct=50%
+      if [ -f "$HOME/volume" ]; then read -r pct < "$HOME/volume"; fi
+      echo '[{"name":"stub","description":"Test","mute":false,"volume":{"mono":{"value_percent":"'"$pct"'"}}}]'
+    else
+      echo '[]'
+    fi ;;
+"""
+
+
 def prepare(work, env, start, until):
     # No host session, host desktop or global accessibility setting.
     private = work / "runtime" / "a11y"
@@ -30,7 +43,7 @@ def prepare(work, env, start, until):
     bus.close()
 
 
-def check(work, run, start, ctl, mapped, daemon, until, require, env, compositor):
+def check(work, run, start, ctl, mapped, daemon, until, require, env, compositor, focus_cycles=0):
     cc = runpy.run_path(str(ROOT / "scripts/check-control-center.py"))
     private = work / "runtime"
     require(env["AT_SPI_BUS_ADDRESS"] == f"unix:path={private}/a11y", "accessibility isolation")
@@ -89,10 +102,159 @@ def check(work, run, start, ctl, mapped, daemon, until, require, env, compositor
                 and all(layer["keyboard_interactivity"] == "none" for layer in mapped("rusti-bar"))
                 and not mapped("rusti-popup-backdrop"))
 
+    def check_power_keys(key):
+        # The daemon and login1 double must share this scenario's private bus.
+        bus_addr = f"unix:path={private / 'bus'}"
+        require(env["DBUS_SYSTEM_BUS_ADDRESS"] == env["DBUS_SESSION_BUS_ADDRESS"] == bus_addr,
+                "power test requires a private login manager")
+        environ = Path(f"/proc/{daemon.pid}/environ").read_bytes().split(b"\0")
+        require(f"DBUS_SYSTEM_BUS_ADDRESS={bus_addr}".encode() in environ, "unexpected system bus")
+        requests = work / "power.requests"
+
+        def sent():
+            return requests.read_text().splitlines() if requests.exists() else []
+
+        confirmed = []
+        for label, method, code in [("Restart", "Reboot", 28), ("Power Off", "PowerOff", 28),
+                                    ("Restart", "Reboot", 96), ("Power Off", "PowerOff", 57)]:
+            ctl("toggle", "control-center")
+            expect("Focus")
+            key(25, alt=True)
+            expect("Back to controls")
+            for _ in range(28):
+                key(15, shift=True)
+                if expect("") == label:
+                    break
+            expect(label)
+            key(code, hold=1.6)
+            time.sleep(.25)
+            require(sent() == confirmed, "one held key confirmed " + label)
+            expect("Activate " + label + " again to confirm")
+            # A separate, deliberate activation must still work.
+            time.sleep(.6)
+            key(code)
+            confirmed.append(method)
+            until(lambda: sent() == confirmed and returned(), "one mock " + method)
+        print("Session: held Enter and Space require a separate confirmation OK")
+
+    def check_lock(key):
+        def report():
+            return json.loads(ctl("status", "--json"))
+
+        until(lambda: not report()["dnd_active"], "unlocked session")
+        ctl("toggle", "control-center")
+        expect("Focus")
+        key(64)
+        expect("Calendar ·")
+        run("notify-send", "-t", "0", "Visible fixture")
+        until(lambda: mapped("rusti-notification"), "unlocked toast")
+        expect("Calendar ·")
+        (work / "locked").touch()
+        until(lambda: returned() and report()["dnd_active"] and not mapped("rusti-notification"),
+              "lock clears the toast and returns bar keyboard input")
+        run("notify-send", "-t", "0", "Hidden fixture")
+        until(lambda: report()["notification_count"] == 2, "private history updated")
+        rows = read()
+        require(rows and not any("fixture" in name.lower() for name, _, _ in rows)
+                and not report()["notification_toasts"], "locked text in accessibility tree")
+        (work / "locked").unlink()
+        until(lambda: not report()["dnd_active"], "unlock")
+        require(not mapped("rusti-notification") and not report()["notification_toasts"],
+                "private notifications replayed after unlock")
+        print("Lock: input returned, banners and accessible text cleared, no replay OK")
+
+    def check_hotplug(key):
+        # The output commands must address only the disposable compositor.
+        ipc = Path(env["UMBRIEL_SOCKET"])
+        require(ipc.parent == private and env["WLR_BACKENDS"] == "headless", "unsafe output fixture")
+        cc["peer"](ipc, compositor)
+        typed = work / "typed"
+        before = typed.read_bytes()
+
+        def bars():
+            return {b["output"]: b for b in mapped("rusti-bar")}
+
+        def bar_focus(output):
+            ctl("toggle", "control-center")
+            expect("Focus")
+            key(64)  # F6
+            expect("Calendar ·")
+            until(lambda: bars().get(output, {}).get("focused"), "bar focus on " + output)
+
+        def received(extra):
+            until(lambda: typed.read_bytes() == before + extra, "input after output change")
+
+        original, = bars()
+        require(original.startswith("HEADLESS-"), "unexpected initial output")
+        bar_focus(original)
+        run("umbriel", "output-create", "Assist", "1280x800@60")
+        until(lambda: set(bars()) == {original, "Assist"}, "second bar")
+        key(1)
+        until(returned, "focus return with two outputs")
+
+        bar_focus(original)
+        run("umbriel", "msg", "output-disable", original)
+        until(lambda: [(b["output"], b["keyboard_interactivity"]) for b in mapped("rusti-bar")] == [("Assist", "none")],
+              "no keyboard grab after removing the focused output")
+        # Umbriel migrates the terminal to a new, inactive workspace. Select
+        # the occupied workspace using the same keyboard path as a user.
+        bar_focus("Assist")
+        for _ in range(4):
+            key(108)  # Down
+            if " · 1 window" in expect(""):
+                break
+        require(" · 1 window" in expect("Workspace "), "missing relocated terminal")
+        key(28)
+        until(returned, "select relocated workspace")
+        key(45)
+        received(b"x")
+        run("umbriel", "msg", "output-enable", original)
+        until(lambda: set(bars()) == {original, "Assist"}, "reconnected bar")
+        run("umbriel", "output-destroy", "Assist")
+        until(lambda: set(bars()) == {original} and returned(), "client after reconnect")
+        key(45)
+        received(b"xx")
+        print("Hotplug: keyboard recovery on the remaining output and after reconnect OK")
+
+    def stress(key):
+        typed = work / "typed"
+        count = 0
+        for i in range(focus_cycles):
+            for surface in ("launcher", "control-center", "bar"):
+                if surface == "launcher":
+                    ctl("toggle", "launcher", "--mode", "apps")
+                    until(lambda: any(l["focused"] for l in mapped("rusti-launcher")), "launcher focus")
+                else:
+                    ctl("toggle", "control-center")
+                    until(lambda: any(l["focused"] for l in mapped("rusti-popup")), "panel focus")
+                    if surface == "bar":
+                        key(64)
+                        until(lambda: any(l["focused"] for l in mapped("rusti-bar")), "bar focus")
+                if i % 10 == 0:
+                    run("notify-send", "-t", "700", "Background item")
+                    until(lambda: mapped("rusti-notification"), "notification during input")
+                key(1)
+                until(returned, f"keyboard return {surface} {i}")
+                key(45)  # x
+                count += 1
+                until(lambda: typed.read_bytes() == b"x" * count, f"input after {surface} {i}")
+            if (i + 1) % 10 == 0:
+                print(f"Focus: {i+1} cycles, {count} keys returned to the previous client")
+        require(typed.read_bytes() == b"x" * count, "stray input or lost keystroke")
+
     def check_keys(key):
         # Linux input codes. The virtual keyboard checks the compositor peer PID.
         esc, tab, enter, f6, f10, home, up, left, end, down = 1, 15, 28, 64, 68, 102, 103, 105, 107, 108
-        start("term", "foot", "-T", "KeyboardTest", "sleep", "100")
+        # A compositor's active flag alone is insufficient. Verify the bytes
+        # received by the previous client, including any accidental Escapes.
+        start("term", "foot", "-T", "KeyboardTest", "python3", "-I", "-c", """
+import os, tty
+tty.setraw(0)
+with open("typed", "wb", buffering=0) as out:
+    while data := os.read(0, 256):
+        out.write(data)
+""")
+        until((work / "typed").exists, "private text receiver")
         until(returned, "fixture client")
         ctl("toggle", "control-center")
         expect("Focus", labels=["Screen brightness, percent", "Output volume, percent", "Quiet mode"])
@@ -114,6 +276,25 @@ def check(work, run, start, ctl, mapped, daemon, until, require, env, compositor
             expect("Back to controls")
             key(left, alt=True)
             expect(name)
+        for _ in range(12):
+            key(tab)
+            if expect("") == "Quiet mode":
+                break
+        expect("Quiet mode")
+        key(57)
+        expect("Quiet mode", pressed="Quiet mode")
+        key(57)
+        until(lambda: not json.loads(ctl("status", "--json"))["dnd_active"], "leave quiet mode")
+        for _ in range(12):
+            key(tab)
+            if expect("") == "Output volume, percent":
+                break
+        expect("Output volume, percent")
+        volume = work / "home/volume"
+        for code, percent in ((106, "51%"), (105, "50%")):
+            key(code)
+            until(lambda: volume.exists() and volume.read_text().strip() == percent, "volume " + percent)
+            expect("Output volume, percent")
         key(25, alt=True)
         expect("Back to controls")
         for _ in range(10):
@@ -144,6 +325,10 @@ def check(work, run, start, ctl, mapped, daemon, until, require, env, compositor
             expect("Dismiss · Demo")
             notify("Second", note)
             expect("Unread", labels=["Dismiss · Demo · Second"])
+            key(enter)
+            time.sleep(.25)
+            require(json.loads(ctl("status", "--json"))["notification_count"] == 1,
+                    "Enter dismissed the replacement")
             notifications.CloseNotification(note)
             key(left, alt=True)
             expect("Focus")
@@ -208,6 +393,7 @@ def check(work, run, start, ctl, mapped, daemon, until, require, env, compositor
         ctl("toggle", "bar")
         until(lambda: mapped("rusti-bar"), "bar shown")
         print("Bar: reverse entry, F6 return, dock menu, hidden bar and Escape OK")
+        check_power_keys(key)
 
         ctl("toggle", "launcher", "--mode", "apps")
         search = "Search all sources"
@@ -244,6 +430,10 @@ def check(work, run, start, ctl, mapped, daemon, until, require, env, compositor
         require(desk.wait(timeout=4) == 0, "Desk exit")
         until(returned, "Desk releases input")
         print("Desk: named sidebar, draft focus, page selection and Escape OK")
+        check_lock(key)
+        if focus_cycles:
+            stress(key)
+            check_hotplug(key)
 
     try:
         with cc["keyboard"](work, keyboard_env, compositor, run) as key:

@@ -37,7 +37,13 @@ With the bundled session bindings, press `Super+Ctrl+O` to open Control Center. 
 | Launcher | `Tab`, `Shift+Tab` | Change sources while keeping focus in the search field. |
 | Rusti Desk | `F6` or `Shift+F6` | Move between the sidebar and the last available control on this page. Use arrows to choose a page and `Enter` to activate it. |
 
+To confirm Log Out, Restart or Power Off, release the activation key and press it again. Holding `Enter` or `Space` only asks for confirmation.
+
+If a monitor disconnects, Umbriel may put the app you were using on another workspace. Open Control Center on the remaining monitor, press `F6`, then use the arrows to find the workspace by its window count. Press `Enter` to switch to it.
+
 Focus rings use the theme foreground and stay inside the controls. To reduce motion, disable **Animations** in Settings. Desktop cards and notification banners stay out of the keyboard path. Open notification history under **Session and devices → Notifications** to use actions on saved notifications.
+
+When Rusti loses confirmation that the session is active and unlocked, it closes open shell panels and releases bar focus. It suppresses banners until it can confirm the session again. Notifications stay in history and do not replay on unlock.
 
 Rusti exposes control names, button states and the selected search result through GTK. The launcher's extra spoken cue on a keyboard move uses just the position for clipboard and note results. A screen reader can still inspect text displayed on screen. Use the existing privacy controls before sharing a screen.
 
@@ -49,7 +55,9 @@ Build the release binaries and run the following command on a host with Umbriel,
 python3 -I scripts/check-geometry-motion.py --accessibility
 ```
 
-This uses a temporary home, a headless output and a private accessibility registry. It checks virtual key presses and the actual names, focus and states exposed over AT-SPI. The test also replaces a synthetic notification while its Dismiss button has focus. Confirm speech and reading order separately with a screen reader on a real seat.
+This uses a temporary home, a headless output and a private accessibility registry. It checks virtual key presses and the actual names, focus and states exposed over AT-SPI. It replaces a notification while Dismiss has focus, changes a simulated audio sink and checks that locking clears visible banners. A private login service records power requests without executing them.
+
+Add `--focus-cycles 50` to open and dismiss each of the three surfaces 50 times. A terminal checks for lost or stray keystrokes, including during incoming notifications. The same run disconnects the focused virtual display, selects the relocated terminal by keyboard and checks input again after reconnecting. This requires Umbriel's virtual output commands. Test speech and reading order separately with a screen reader on a real seat.
 
 ## Project tasks
 

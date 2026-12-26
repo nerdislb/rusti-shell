@@ -80,8 +80,10 @@ Validate real sessions, hardware behavior and a repeatable recovery path.
 
 - [x] **Keyboard navigation and accessible controls**
   Cover the bar, dock menus, Control Center, launcher, calendar and Desk with [documented shortcuts](docs/desk.md#keyboard-navigation) and private AT-SPI tests.
+- [x] **Keyboard recovery and spoken feedback in isolation**
+  Test held confirmation keys, input after repeated dismissals and virtual output changes. Check Quiet mode, volume, search, lock and idle speech with Orca.
 - [ ] **Validate assistive technology on a real seat**
-  Check reading order, announcements and recovery from changing lists with Orca. Check the focus indicator at high scaling on multiple outputs and with custom styles.
+  Listen for reading order and slider values with Orca in a real session. Check the focus indicator at mixed scales across physical monitors and with user styles.
 - [ ] **Validate login, locking and hardware on a real seat**
   Use a local recovery console. Test login, lock and unlock, lock before suspend, lid close and resume, Polkit, screenshots, external displays and hotplug.
   **Acceptance:** Record actual hardware results separately from fixtures. Recheck lid and suspend after relevant changes. Retain the fallback login; changing defaults or autologin requires separate approval.

@@ -161,6 +161,8 @@ notify = {json.dumps(notify)}
     dbus = start("bus.log", "/usr/bin/dbus-daemon", "--nofork", "--config-file=bus.conf")
     until((rt / "bus").is_socket, "private bus")
     peer(rt / "bus", dbus)
+    start("logind.log", "/usr/bin/python3", "-I", "-c", cc["LOGIND"])
+    until((work / "login-ready").is_file, "private login manager")
     (work / "umbriel.toml").write_text('''[general]
 autostart = []
 xwayland = false

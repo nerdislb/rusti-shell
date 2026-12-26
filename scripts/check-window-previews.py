@@ -9,11 +9,15 @@ from pathlib import Path
 
 from PIL import Image, ImageChops
 
-# Emulate only the two login1 properties used by the preview policy.
+# Private login1 session with a request log in place of power actions.
 LOGIN = """
 from gi.repository import Gio, GLib
 from pathlib import Path
 
+import os
+runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+assert runtime in (Path.cwd(), Path.cwd() / "runtime")
+assert os.environ["DBUS_SYSTEM_BUS_ADDRESS"] == os.environ["DBUS_SESSION_BUS_ADDRESS"] == f"unix:path={runtime / 'bus'}"
 bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
 service = "org.freedesktop.login1"
 root = "/org/freedesktop/login1"
@@ -22,6 +26,8 @@ iface = service + ".Session"
 api = Gio.DBusNodeInfo.new_for_xml('''<node>
   <interface name="org.freedesktop.login1.Manager">
     <method name="GetSession"><arg type="s" direction="in"/><arg type="o" direction="out"/></method>
+    <method name="Reboot"><arg type="b" direction="in"/></method>
+    <method name="PowerOff"><arg type="b" direction="in"/></method>
   </interface>
   <interface name="org.freedesktop.login1.Session">
     <property name="Active" type="b" access="read"/>
@@ -29,7 +35,13 @@ api = Gio.DBusNodeInfo.new_for_xml('''<node>
   </interface>
 </node>''')
 def get_session(conn, sender, path, interface, name, args, invocation):
-    assert args.unpack() == ("test",)
+    if name in ("Reboot", "PowerOff"):
+        assert args.unpack() == (False,)
+        with Path("power.requests").open("a") as out:
+            print(name, file=out)
+        invocation.return_value(GLib.Variant("()", ()))
+        return
+    assert name == "GetSession" and args.unpack() == ("test",)
     invocation.return_value(GLib.Variant("(o)", (session,)))
 
 def status():

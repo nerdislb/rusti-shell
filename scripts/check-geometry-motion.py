@@ -406,7 +406,7 @@ def check_profiles(work, run, start, ctl, mapped):
     print("Focus start, cancellation and timed expiry OK")
 
 
-def run_full_compositor_check(work: Path, children: list, idle_secs: int, profiles=False, previews=False, recovery=False, accessibility=False):
+def run_full_compositor_check(work: Path, children: list, idle_secs: int, profiles=False, previews=False, recovery=False, accessibility=False, focus_cycles=0):
     require(
         re.fullmatch(r"[/a-zA-Z0-9._-]+", str(work)) and len(str(work)) < 64,
         f"unsafe or long TMPDIR: {work}",
@@ -497,6 +497,7 @@ def run_full_compositor_check(work: Path, children: list, idle_secs: int, profil
 
     audio_pid_path = work / "audio.pid"
     fake_pactl = work / "bin/pactl"
+    output_fixture = access["OUTPUT_FIXTURE"] if accessibility else "  --format=json) echo '[]' ;;"
     fake_pactl.write_text(
         f"""#!/bin/sh
 case "${{1:-}}" in
@@ -505,7 +506,7 @@ case "${{1:-}}" in
     mv -f {shlex.quote(str(audio_pid_path))}.tmp.$$ {shlex.quote(str(audio_pid_path))}
     exec sleep 300
     ;;
-  --format=json) printf '[]\\n' ;;
+{output_fixture}
   get-default-sink) printf 'stub\\n' ;;
   get-source-mute) printf 'Mute: no\\n' ;;
   *) exit 1 ;;
@@ -524,12 +525,13 @@ esac
     # Use dwindle layout so two side-by-side foot clients sit predictably at left and right halves.
     test_umbriel = re.sub(r'mode\s*=\s*"scrolling"', 'mode = "dwindle"', dev_text, count=1)
     require(tomllib.loads(test_umbriel)["layout"]["mode"] == "dwindle", "failed to switch dev-umbriel layout to dwindle")
-    if previews:
+    if previews or accessibility or profiles:
         import runpy
         test = runpy.run_path(str(ROOT / "scripts/check-window-previews.py"))
         env["XDG_SESSION_ID"] = "test"
         start("login", "python3", "-I", "-c", test["LOGIN"])
         until(lambda: (work / "login.ready").exists(), "private login1")
+    if previews:
         # Keep all share state local. Feed only synthetic PipeWire graph changes.
         stream = work / "test-pipewire.json"
         stream.write_text("[]\n")
@@ -618,7 +620,7 @@ esac
         assert_bar_36("initial startup")
 
         if accessibility:
-            access["check"](work, run, start, ctl, mapped, daemon, until, require, env, compositor)
+            access["check"](work, run, start, ctl, mapped, daemon, until, require, env, compositor, focus_cycles)
             ctl("quit")
             require(daemon.wait(timeout=5) == 0, "shell did not stop cleanly")
             return
@@ -831,7 +833,11 @@ def main():
     modes.add_argument("--accessibility", action="store_true", help="Keyboard and private AT-SPI checks for the bar, popups and Desk.")
     modes.add_argument("--recovery", action="store_true", help="Test settings and session recovery on a private output.")
     modes.add_argument("--previews", action="store_true", help="Test live window previews on an isolated Ink desktop.")
+    parser.add_argument("--focus-cycles", type=int, default=0,
+                        help="After --accessibility, type into the previous app after each surface closes (1–100 cycles).")
     args = parser.parse_args()
+    if args.focus_cycles and (not args.accessibility or args.fixtures_only or not 1 <= args.focus_cycles <= 100):
+        parser.error("--focus-cycles requires --accessibility and a count from 1 to 100")
 
     def interrupted(*_):
         raise SystemExit("interrupted")
@@ -847,7 +853,7 @@ def main():
         work = Path(name).resolve()
         children = []
         try:
-            run_full_compositor_check(work, children, max(15, args.idle_secs), args.profiles, args.previews, args.recovery, args.accessibility)
+            run_full_compositor_check(work, children, max(15, args.idle_secs), args.profiles, args.previews, args.recovery, args.accessibility, args.focus_cycles)
         except Exception:
             for log in sorted(work.glob("*.log")):
                 print(f"--- {log.name} ---", file=sys.stderr)

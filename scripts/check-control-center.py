@@ -62,7 +62,17 @@ assert os.environ["DBUS_SYSTEM_BUS_ADDRESS"] == os.environ["DBUS_SESSION_BUS_ADD
 DBusGMainLoop(set_as_default=True)
 bus = dbus.SessionBus()
 name = dbus.service.BusName("org.freedesktop.login1", bus=bus, do_not_queue=True)
+class Session(dbus.service.Object):
+    @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="s", out_signature="a{sv}")
+    def GetAll(self, interface):
+        assert interface == "org.freedesktop.login1.Session"
+        return {"Active": dbus.Boolean(True), "LockedHint": dbus.Boolean(False)}
+session = Session(bus, "/org/freedesktop/login1/session/test")
 class Manager(dbus.service.Object):
+    @dbus.service.method("org.freedesktop.login1.Manager", in_signature="s", out_signature="o")
+    def GetSession(self, session_id):
+        return session.__dbus_object_path__
+
     @dbus.service.method("org.freedesktop.login1.Manager", in_signature="ssss", out_signature="h")
     def Inhibit(self, what, who, why, mode):
         assert what in ("idle", "handle-lid-switch:sleep") and mode == "block"
@@ -269,11 +279,11 @@ def keyboard(work, env, compositor, run):
                          [(socket.SOL_SOCKET, socket.SCM_RIGHTS, args(fd.fileno()))])
         time.sleep(.2)
 
-        def key(code, ctrl=False, shift=False, alt=False):
+        def key(code, ctrl=False, shift=False, alt=False, *, hold=.05):
             wire(6, 2, args(4 * ctrl | shift | 8 * alt, 0, 0, 0))
             for down in (1, 0):
                 wire(6, 1, args(int(time.monotonic() * 1000) & 0xffffffff, code, down))
-                time.sleep(.05)
+                time.sleep(hold if down else .05)
             wire(6, 2, args(0, 0, 0, 0))
 
         yield key
