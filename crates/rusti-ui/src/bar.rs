@@ -42,6 +42,7 @@ pub enum UiAction {
     /// System service command forwarded to `rusti-services`.
     Service(ServiceCommand),
     SettleLaptop(u64),
+    ExtensionTaskCount(u64, Option<usize>),
     Widget(String, crate::widget::Action),
     /// Toggle the Control Center popup anchored to the bar.
     ToggleControlCenter,
@@ -490,6 +491,7 @@ pub struct BarWindow {
     action_tx: async_channel::Sender<UiAction>,
     group_expanded: Rc<RefCell<HashMap<String, bool>>>,
     custom: Vec<WidgetView>,
+    pub(crate) extensions: crate::extensions::Strip,
     agents: Vec<crate::agents::BarView>,
     clock_widgets: Vec<ClockWidgets>,
     workspace_containers: Vec<GtkBox>,
@@ -610,6 +612,7 @@ impl BarWindow {
             action_tx,
             group_expanded: Rc::new(RefCell::new(initial_expanded)),
             custom: Vec::new(),
+            extensions: crate::extensions::Strip::new(),
             agents: Vec::new(),
             clock_widgets: Vec::new(),
             workspace_containers: Vec::new(),
@@ -935,6 +938,7 @@ impl BarWindow {
         let end_box = self.end_box.clone();
 
         self.populate_section(&start_box, &start_entries, BarSection::Start);
+        self.extensions.attach(&start_box);
         self.populate_section(&center_box, &center_entries, BarSection::Center);
         self.populate_section(&end_box, &end_entries, BarSection::End);
     }

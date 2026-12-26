@@ -20,7 +20,7 @@
 
 - **Stay on the keyboard.** Find an app, switch windows, calculate, search a folder or open a project on its own workspace.
 - **Manage your desktop.** Adjust volume, brightness and power profiles, review notifications or switch between Mist, Ink, Sage and Ember.
-- **Choose what appears.** Pin apps, collapse groups and add custom widgets. Optional integrations include local notes, read-only iCloud calendars and coding agent status.
+- **Choose what appears.** Pin apps, collapse groups and choose [widgets for the bar or desktop](docs/extensions.md). The desktop starts empty. Optional integrations include local notes, read-only iCloud calendars and coding agent status.
 
 ## Build and install from source
 

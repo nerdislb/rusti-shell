@@ -242,6 +242,13 @@ and trusted arguments; no package names or widget data are passed to it. Only
 `[widgets.updates]` with `stream = true` and no `on_click` accepts this action.
 Run `/usr/bin/python3 -I scripts/check-updates.py` for offline tests.
 
+## Optional extensions
+
+Open **Control Center → Customize (pencil) → Widgets**. Enable the bar and
+desktop separately. The [extension guide](extensions.md) covers the optional
+local catalog, Desk task counts, privacy rules, placement limits and examples.
+The controls below still manage the original bar widgets and their commands.
+
 ## Custom bar widgets
 
 Add `"widget:inbox"` to `start`, `center`, `end` or a group’s `modules` in `config.toml`. Add this table at the end of the file:

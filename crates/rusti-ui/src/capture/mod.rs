@@ -171,6 +171,10 @@ impl Capture {
         Ok(())
     }
 
+    pub(crate) fn in_progress(&self) -> bool {
+        self.0.capturing.get() || self.0.recorder.borrow().is_some()
+    }
+
     pub(crate) fn recording(&self) -> Option<Recording> {
         self.0.recorder.borrow().as_ref().map(|recorder| {
             if recorder.stop.is_some() {
@@ -247,6 +251,7 @@ impl Inner {
     /// The capture was cancelled: bring back the card it had hidden.
     fn resume(&self) {
         self.capturing.set(false);
+        self.notify();
         if let Some(card) = self.card.borrow().as_ref() {
             card.reveal();
         }
@@ -286,6 +291,7 @@ impl Inner {
 
     fn finish(self: &Rc<Self>, outcome: Outcome, job: Job) {
         self.capturing.set(false);
+        self.notify();
         self.present(outcome, job);
     }
 

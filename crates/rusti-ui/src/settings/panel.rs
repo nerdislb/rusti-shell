@@ -261,7 +261,12 @@ fn swatches(parent: &Row, c: &Config, draft: &Draft) {
     }
 }
 
-pub(super) fn populate(form: &Row, c: &Config, draft: &Draft) {
+pub(super) fn populate(
+    form: &Row,
+    c: &Config,
+    draft: &Draft,
+    catalog: &crate::extensions::Catalog,
+) {
     let tabs = Row::new(Horizontal, 6);
     tabs.set_homogeneous(true);
     tabs.add_css_class("cc-tabs");
@@ -272,6 +277,10 @@ pub(super) fn populate(form: &Row, c: &Config, draft: &Draft) {
     controls.set_active(true);
     tabs.append(&controls);
     tabs.append(&projects);
+    let widgets = ToggleButton::with_label("Widgets");
+    widgets.set_group(Some(&controls));
+    widgets.add_css_class("cc-widgets");
+    tabs.append(&widgets);
     form.append(&tabs);
     let panel = Row::new(Vertical, 8);
     let list = Row::new(Vertical, 4);
@@ -290,6 +299,13 @@ pub(super) fn populate(form: &Row, c: &Config, draft: &Draft) {
     let colors = Row::new(Vertical, 6);
     swatches(&colors, c, draft);
     form.append(&colors);
+    let choices = Row::new(Vertical, 6);
+    super::extensions::populate(&choices, c, draft, catalog);
+    form.append(&choices);
+    widgets
+        .bind_property("active", &choices, "visible")
+        .sync_create()
+        .build();
     controls
         .bind_property("active", &panel, "visible")
         .sync_create()

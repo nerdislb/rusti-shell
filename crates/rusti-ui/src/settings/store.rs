@@ -64,6 +64,7 @@ pub(super) struct Snapshot {
     dir: File,
     source: String,
     pub(super) config: Config,
+    pub(super) catalog: crate::extensions::Catalog,
 }
 
 pub(super) struct Change(pub &'static str, pub String, pub Value);
@@ -73,6 +74,7 @@ impl Snapshot {
         let source = read(&dir)?;
         let config = toml::from_str(&source).map_err(|_| INVALID)?;
         Ok(Self {
+            catalog: crate::extensions::Catalog::load(&path),
             path,
             dir,
             source,
@@ -83,6 +85,9 @@ impl Snapshot {
         if changes.is_empty() {
             return Ok(());
         }
+        let extensions_edited = changes
+            .iter()
+            .any(|change| matches!(change.0, "bar_extensions" | "desktop_widgets"));
         let mut doc = self
             .source
             .parse::<toml_edit::DocumentMut>()
@@ -152,13 +157,13 @@ impl Snapshot {
         // Serialize Rusti writers across popups. Pin the directory even if the
         // user's editor or dotfiles manager replaces the original path.
         self.dir.try_lock().map_err(|_| STALE)?;
-        let result = self.replace(&updated);
+        let result = self.replace(&updated, extensions_edited);
         // A fork can keep this open file description alive beyond our drop.
         let _ = self.dir.unlock();
         result
     }
 
-    fn replace(&self, updated: &str) -> Result<()> {
+    fn replace(&self, updated: &str, extensions_edited: bool) -> Result<()> {
         let root = PathBuf::from(format!("/proc/self/fd/{}", self.dir.as_raw_fd()));
         let mut tmp = tempfile::NamedTempFile::new_in(&root).map_err(|_| WRITE)?;
         tmp.write_all(updated.as_bytes()).map_err(|_| WRITE)?;
@@ -167,6 +172,7 @@ impl Snapshot {
         let original = self.dir.metadata().map_err(|_| READ)?;
         if (current.dev(), current.ino()) != (original.dev(), original.ino())
             || read(&self.dir)? != self.source
+            || (extensions_edited && self.catalog != crate::extensions::Catalog::load(&self.path))
         {
             return Err(STALE);
         }
@@ -180,6 +186,42 @@ impl Snapshot {
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn reject_changed_extension_catalog_only_when_editing_placements() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let file = dir.path().join("config.toml");
+        let catalog = dir.path().join("extensions.toml");
+        fs::write(&file, "# original").expect("seed");
+        let before = Snapshot::open(dir.path().into()).expect("open");
+        let other = Snapshot::open(dir.path().into()).expect("other");
+        fs::write(
+            &catalog,
+            "[sample]\nversion=1\ntitle='Build'\nsource='push'",
+        )
+        .expect("catalog");
+        assert_eq!(
+            before.save(vec![Change(
+                "desktop_widgets",
+                "sample".into(),
+                true.into()
+            )]),
+            Err(STALE)
+        );
+        assert_eq!(fs::read_to_string(&file).expect("unchanged"), "# original");
+        other.save(vec![width(38)]).expect("unrelated edit");
+        let current = Snapshot::open(dir.path().into()).expect("open");
+        current
+            .save(vec![
+                Change("desktop_widgets", "widget:cpu".into(), true.into()),
+                Change("bar_extensions", "sample".into(), true.into()),
+            ])
+            .expect("save");
+        let after = Snapshot::open(dir.path().into()).expect("open").config;
+        assert!(after.desktop_widgets["widget:cpu"]);
+        assert!(after.bar_extensions["sample"]);
+        assert_eq!(after.bar.width, 38);
+    }
+
     #[test]
     fn save_releases_lock_even_with_a_shared_descriptor() {
         let dir = tempfile::tempdir().expect("fixture");

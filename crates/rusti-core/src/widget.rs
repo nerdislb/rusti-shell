@@ -167,7 +167,8 @@ pub(crate) fn deserialize_object<'de, D: Deserializer<'de>>(d: D) -> Result<Widg
     d.deserialize_map(Object)
 }
 
-fn valid_panel_text(text: &str, max_bytes: usize, require_non_empty: bool) -> bool {
+/// A bounded single-line label with no controls or direction overrides.
+pub fn valid_panel_text(text: &str, max_bytes: usize, require_non_empty: bool) -> bool {
     if text.len() > max_bytes {
         return false;
     }

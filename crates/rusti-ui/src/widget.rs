@@ -84,6 +84,18 @@ pub enum Action {
     ScrollDown,
 }
 
+pub(crate) fn placed_ids(config: &Config) -> HashSet<String> {
+    let bar = &config.bar;
+    [&bar.start, &bar.center, &bar.end]
+        .into_iter()
+        .flat_map(|section| crate::bar::resolve_section_modules(section, &bar.groups))
+        .filter_map(|m| match m {
+            ModuleId::Widget(id) if config.widget_visibility.get(&id) != Some(&false) => Some(id),
+            _ => None,
+        })
+        .collect()
+}
+
 impl Hub {
     pub fn new(runtime: Handle, config: &Config) -> (Self, Receiver<Update>) {
         let (tx, rx) = async_channel::bounded(32);
@@ -98,17 +110,7 @@ impl Hub {
     }
 
     pub fn sync(&mut self, config: &Config) {
-        let bar = &config.bar;
-        let placed: HashSet<_> = [&bar.start, &bar.center, &bar.end]
-            .into_iter()
-            .flat_map(|section| crate::bar::resolve_section_modules(section, &bar.groups))
-            .filter_map(|m| match m {
-                ModuleId::Widget(id) if config.widget_visibility.get(&id) != Some(&false) => {
-                    Some(id)
-                }
-                _ => None,
-            })
-            .collect();
+        let placed = placed_ids(config);
         self.slots
             .retain(|id, slot| placed.contains(id) && config.widgets.get(id) == Some(&slot.config));
         for id in placed {

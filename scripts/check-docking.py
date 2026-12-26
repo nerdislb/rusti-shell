@@ -38,6 +38,8 @@ def inspect_layers(log, expected, calendar):
             sizes.pop(match[1], None)
     bars = sorted((names[out], sizes[key]) for key, (out, kind) in layers.items() if kind == 'rusti-bar')
     assert bars == [(n, 36) for n in expected], bars
+    cards = [names[out] for out, layer in layers.values() if layer == 'rusti-desktop-widgets']
+    assert cards == ([1] if 1 in expected else []), ("desktop cards migrated or duplicated", cards)
     for kind in ('rusti-popup', 'rusti-popup-backdrop'):
         hosts = [names[out] for out, layer in layers.values() if layer == kind]
         assert hosts == ([] if calendar is None else [calendar]), (kind, hosts, calendar)
@@ -87,9 +89,18 @@ with tempfile.TemporaryDirectory(prefix='dock-') as tmp:
         start(shutil.which('sway'), '-c', tmp+'/conf')
         env.update(SWAYSOCK=str(next(t.glob('sway-ipc*.sock'))), WAYLAND_DISPLAY=next(t.glob('wayland-?')).name)
         ptr = VirtualPointer(t, env['WAYLAND_DISPLAY'], children[-1].pid, 1280, 800)
+        # Private, unlocked session and idle PipeWire graph for desktop widgets.
+        login = runpy.run_path(str(root/'scripts/check-window-previews.py'))['LOGIN']
+        env["XDG_SESSION_ID"] = "test"
+        start('python3', '-I', '-c', "import os; os.chdir(os.environ['HOME'])\n" + login)
+        fake = t / 'pw-dump'
+        fake.write_text("#!/bin/sh\necho '[]'\nexec sleep 240\n")
+        fake.chmod(0o700)
+        env["PATH"] = tmp + ":/usr/bin"
         shutil.copytree(root/'config', t/'rusti')
         cfg = t/'rusti/config.toml'
-        cfg.write_text(cfg.read_text().replace('profile = "custom"', 'profile = "ink"'))
+        cfg.write_text(cfg.read_text().replace('profile = "custom"', 'profile = "ink"')
+                       + '\n[desktop_widgets]\nclock=true\n')
         shutil.copyfile(root/'config/ink-evolution.css', t/'rusti/style.css')
         # Feed only synthetic window IDs to the private Sway seat.
         env["UMBRIEL_SOCKET"] = tmp + "/umbriel.sock"
@@ -202,6 +213,7 @@ with tempfile.TemporaryDirectory(prefix='dock-') as tmp:
             print('Open launcher color refresh and removal of selected project OK')
             print('Desk project colors, duplicate, unnamed, restore and delete across outputs OK')
             print("Widget on A closed by dock menu and window picker on B OK")
+        print("Desktop widgets remained pinned across disconnect and reconnect OK")
         ptr.close()
         ctl('quit')
         assert children[-1].wait(timeout=4) == 0

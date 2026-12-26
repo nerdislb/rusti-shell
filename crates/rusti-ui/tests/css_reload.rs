@@ -686,6 +686,7 @@ fn test_default_bar_css_and_repo_style_css_keep_width_stable_and_honor_config_to
     assert!(custom_rendered.contains("background-color: alpha(@rusti_bg, 0.550);"));
     assert!(custom_rendered.contains("font-family: \"Newsreader\", serif;"));
     assert!(!custom_rendered.contains("EB Garamond"));
+    assert!(custom_rendered.contains(".rusti-desktop-widgets .ext-time, .rusti-bar .clock {"));
 }
 
 #[test]

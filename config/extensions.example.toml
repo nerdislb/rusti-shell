@@ -1,0 +1,15 @@
+# Copy these entries into extensions.toml next to config.toml.
+# Select Bar or Desktop in Control Center > Customize > Widgets, then Apply.
+# Enable "build" before sending the first update with
+# rustictl widget set build '{"text":"Rusti","percent":74}'
+
+[build]
+version = 1
+title = "Build progress"
+source = "push"
+
+[tip]
+version = 1
+title = "Shortcut"
+source = "note"
+text = "Super + Esc opens Control Center"

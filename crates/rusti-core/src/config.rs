@@ -57,6 +57,11 @@ pub struct Config {
     pub animations: AnimationConfig,
     #[serde(deserialize_with = "crate::widget::deserialize_widgets")]
     pub widgets: std::collections::BTreeMap<String, crate::widget::WidgetConfig>,
+    /// Explicit placements. Installing extension data alone never enables it.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub bar_extensions: std::collections::BTreeMap<String, bool>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub desktop_widgets: std::collections::BTreeMap<String, bool>,
     pub widget_visibility: std::collections::BTreeMap<String, bool>,
     pub agents: AgentsConfig,
     pub capture: CaptureConfig,

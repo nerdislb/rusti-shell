@@ -27,7 +27,8 @@ DEVICES = ("displays", "history", "monitor")
 LINKS = [f"{name}-link" for name in (*PAGES, *DEVICES)]
 DETAILS = [f"{name}-page" for name in (*PAGES, *DEVICES)]
 # Backgrounds only: preserve the default theme's sizing and hit targets.
-EDITS = ["reload-draft", "tile-down-0", "tile-remove-0", "reset-panel", "project-colors", "width-up", "icon_size-up", "apply", "profile-mist", "profile-custom", "profile-wallpaper"]
+EDITS = ["reload-draft", "tile-down-0", "tile-remove-0", "reset-panel", "project-colors", "width-up", "icon_size-up", "apply", "profile-mist", "profile-custom", "profile-wallpaper",
+         "widgets", "desktop-clock", "bar-tasks"]
 SESSION = ["logout", "restart", "duration-15"]
 MARKERS = [*EDITS, *SESSION, "dnd", "caffeine", "lid-awake", "timed", "awake-status", "lid-status", "desk", "confirm-banner", "app-group", "read-all", "dismiss-group", "conflict", "overview", "session", "back", "slider", "toggle", "media-title", "heading", *LINKS, *DETAILS]
 COLORS = {name: (235, (13 + 15 * i) % 256, (107 + 67 * i) % 256) for i, name in enumerate(MARKERS)}
@@ -133,7 +134,7 @@ def style():
     for name, color in COLORS.items():
         kind = "button" if name in [*EDITS, *LINKS, *SESSION, "back", "read-all", "dismiss-group"] else ""
         selector = f".rusti-control-center {kind}.cc-{name}.cc-{name}"
-        if name in ("apply", "reload-draft", "reset-panel", "project-colors"):
+        if name in ("apply", "reload-draft", "reset-panel", "project-colors", "widgets", "desktop-clock", "bar-tasks"):
             # Outrank Customize's checked and sensitive state without changing the layout.
             selector += f".cc-{name}.cc-{name}"
         if name in ("dnd", "caffeine", "lid-awake", "power-link"):
@@ -838,6 +839,8 @@ scale = 1.0
     page("overview", "customize-link")
     page("customize-page", "tile-remove-0")
     page("customize-page", "project-colors")
+    page("customize-page", "widgets")
+    page("customize-page", "desktop-clock")
     page("customize-page", "back")
     require(config.read_bytes() == before_panel, "Back committed quick controls")
     page("overview", "customize-link")
@@ -873,6 +876,23 @@ scale = 1.0
     page("overview")
     locks(False, False)
     print("Customize: cancel, reorder, persist, restore, unchanged sleep controls: OK")
+    page("overview", "customize-link")
+    page("customize-page", "widgets")
+    page("customize-page", "desktop-clock")
+    page("customize-page", "bar-tasks")
+    page("customize-page", "apply")
+    def placements(value):
+        data = tomllib.loads(config.read_text())
+        return (data.get("desktop_widgets", {}).get("clock") is value
+                and data.get("bar_extensions", {}).get("tasks") is value)
+    until(lambda: placements(True), "two independent widget placements")
+    page("customize-page", "widgets")
+    page("customize-page", "desktop-clock")
+    page("customize-page", "bar-tasks")
+    page("customize-page", "apply")
+    until(lambda: placements(False), "disable both placements")
+    page("customize-page", "back")
+    print("Widgets: independent bar and desktop edits, cancel, Apply and disable OK")
     original = config.read_text()
     page("overview", "settings-link")
     page("settings-page", "profile-mist")

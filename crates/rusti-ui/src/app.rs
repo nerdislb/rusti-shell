@@ -91,6 +91,7 @@ struct DaemonState {
     runtime: tokio::runtime::Handle,
     tray_menu_client: TrayMenuClient,
     widgets: crate::widget::Hub,
+    extensions: crate::extensions::Extensions,
     agents: crate::agents::Hub,
     bars: Vec<(gdk::Monitor, BarWindow)>,
     profiles: crate::profiles::Profiles,
@@ -217,7 +218,8 @@ impl DaemonState {
 
     fn show_update_status(state: &Rc<RefCell<Self>>) {
         let (dashboard, data) = {
-            let st = state.borrow();
+            let mut st = state.borrow_mut();
+            st.sync_extensions();
             for (_, bar) in &st.bars {
                 bar.update_widgets(&st.widgets, Some("updates"));
             }
@@ -418,17 +420,26 @@ impl DaemonState {
             || self.profiles.invalid()
     }
 
+    fn private_content_allowed(&self) -> bool {
+        self.services.privacy.known
+            && self.services.session_unlocked
+            && !self.suppress_banners()
+            && !self.profiles.private()
+    }
+
+    fn sync_extensions(&mut self) {
+        let allowed = self.private_content_allowed() && !self.capture.in_progress();
+        self.extensions.sync(allowed, &mut self.bars, &self.widgets);
+    }
+
     fn sync_toasts(&mut self) {
+        self.sync_extensions();
         let presenting = self.suppress_banners();
         for (_, bar) in &self.bars {
             bar.set_presenting(presenting || self.profiles.private());
         }
         self.dock_menu.previews.set_allowed(
-            self.config_store.config().dock.live_previews
-                && self.services.privacy.known
-                && self.services.session_unlocked
-                && !presenting
-                && !self.profiles.private(),
+            self.config_store.config().dock.live_previews && self.private_content_allowed(),
         );
         let allowed = self.dock_menu.previews.allowed();
         let overview = self.compositor.overview();
@@ -517,6 +528,7 @@ impl DaemonState {
     fn reload_all(
         &mut self,
         index: Option<DesktopIndex>,
+        catalog: crate::extensions::Catalog,
     ) -> Result<Option<(PathBuf, ThemeConfig)>, String> {
         let explicit = index.is_some();
         if explicit {
@@ -565,7 +577,9 @@ impl DaemonState {
         }
 
         let mut pending_export = None;
-        if config_changed || style_changed || explicit || theme_changed {
+        let extensions_changed = self.extensions.catalog != catalog;
+        self.extensions.catalog = catalog;
+        if config_changed || style_changed || explicit || theme_changed || extensions_changed {
             if let Some(index) = index {
                 self.desktop_index = index.into();
             }
@@ -614,6 +628,8 @@ impl DaemonState {
         self.calendar.reminders.configure_calendar(&config.calendar);
         self.project_colors = self.launcher.refresh_projects(&config.launcher);
         self.widgets.sync(&config);
+        self.extensions
+            .configure(&config, &self.runtime, &self.ui_action_tx);
         self.agents.sync(&config.agents);
         self.notification_client
             .set_muted_apps(config.muted_app_names());
@@ -670,6 +686,7 @@ impl DaemonState {
         Vec<BarWindow>,
     ) {
         self.widgets.clear();
+        self.extensions = Default::default();
         self.agents.stop();
         if let Some(timer) = self.focus_timer.take() {
             timer.remove();
@@ -964,6 +981,9 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
         Rc::clone(&dock_menu.previews),
     );
 
+    let catalog = crate::extensions::Catalog::load(&config_store.paths().dir);
+    let mut extensions = crate::extensions::Extensions::new(catalog);
+    extensions.configure(config_store.config(), &ctx.runtime, &ui_action_tx);
     let (widgets, widget_rx) = crate::widget::Hub::new(ctx.runtime.clone(), config_store.config());
     let (agents, agents_rx) = crate::agents::Hub::new(
         ctx.runtime.clone(),
@@ -975,6 +995,7 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
     );
     let state = Rc::new(RefCell::new(DaemonState {
         widgets,
+        extensions,
         agents,
         project_monitor: crate::launcher::colors::monitor(),
         project_colors: launcher.refresh_projects(&config_store.config().launcher),
@@ -1101,6 +1122,7 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                 let mut st = state.borrow_mut();
                 let id = update.id.clone();
                 if st.widgets.receive(update) {
+                    st.sync_extensions();
                     for (_, bar) in &st.bars {
                         bar.update_widgets(&st.widgets, Some(&id));
                     }
@@ -1146,6 +1168,11 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                     if let Err(err) = umbriel_action_tx.try_send(umbriel_action) {
                         tracing::warn!(error = %err, "failed to queue Umbriel action from UI");
                     }
+                }
+                UiAction::ExtensionTaskCount(generation, count) => {
+                    let mut st = state_for_ui_actions.borrow_mut();
+                    st.extensions.set_tasks(generation, count);
+                    st.sync_extensions();
                 }
                 UiAction::Widget(id, action) => {
                     let toggle_dashboard = {
@@ -1720,19 +1747,29 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                     let _ = reply_tx.send(response);
                 }
                 ControlRequest::Capture { action } => {
-                    let st = state_for_control.borrow();
+                    let mut st = state_for_control.borrow_mut();
                     let config = &st.config_store.config().capture;
                     let response = match st.capture.request(action, config, st.active_monitor()) {
                         Ok(()) => ControlResponse::Ok,
                         Err(err) => ControlResponse::Err(err),
                     };
+                    st.sync_extensions();
                     let _ = reply_tx.send(response);
                 }
                 ControlRequest::WidgetSet { id, data } => {
                     let (response, dashboard_sync) = {
                         let mut st = state_for_control.borrow_mut();
+                        if let Some(result) = st.extensions.push(&id, &data) {
+                            st.sync_extensions();
+                            let _ = reply_tx.send(result.map_or_else(
+                                |e| ControlResponse::Err(e.into()),
+                                |_| ControlResponse::Ok,
+                            ));
+                            continue;
+                        }
                         match st.widgets.set(&id, data) {
                             Ok(()) => {
+                                st.sync_extensions();
                                 for (_, bar) in &st.bars {
                                     bar.update_widgets(&st.widgets, Some(&id));
                                 }
@@ -1885,22 +1922,25 @@ fn spawn_reload(
     spawn_config_transition(state, async move |state| {
         // Settings edits never change XDG application directories. Only an
         // explicit reload requests a fresh index. GTK remains responsive.
-        let index = if explicit {
-            let runtime = state.borrow().runtime.clone();
-            let Ok(index) = runtime
-                .spawn_blocking(|| DesktopIndex::scan_dirs(&DesktopIndex::default_xdg_dirs()))
-                .await
-            else {
-                if let Some(tx) = reply_tx {
-                    let _ = tx.send(ControlResponse::Err("Application scan failed".into()));
-                }
-                return;
-            };
-            Some(index)
-        } else {
-            None
+        let runtime = state.borrow().runtime.clone();
+        let dir = state.borrow().config_store.paths().dir.clone();
+        let Ok((index, catalog)) = runtime
+            .spawn_blocking(move || {
+                (
+                    explicit.then(|| DesktopIndex::scan_dirs(&DesktopIndex::default_xdg_dirs())),
+                    crate::extensions::Catalog::load(&dir),
+                )
+            })
+            .await
+        else {
+            if let Some(tx) = reply_tx {
+                let _ = tx.send(ControlResponse::Err(
+                    "Application or extension scan failed".into(),
+                ));
+            }
+            return;
         };
-        let reload = state.borrow_mut().reload_all(index);
+        let reload = state.borrow_mut().reload_all(index, catalog);
         sync_wallpaper_rotation(&state);
         let response = match reload {
             Ok(Some((dir, theme))) => {
@@ -2637,6 +2677,7 @@ fn sync_monitors(state: &Rc<RefCell<DaemonState>>, app: &Application, monitors: 
                 bar.set_output_name(new_name);
                 bar.update_compositor(compositor, desktop_index);
             }
+            st.sync_extensions();
         });
     }
 }
@@ -2671,6 +2712,8 @@ fn reschedule_clock_tick(state: Rc<RefCell<DaemonState>>) {
         st.calendar.reminders.tick();
         st.calendar.reminders.calendar_tick();
         st.launcher.refresh_agents();
+        st.extensions.tick();
+        st.sync_extensions();
 
         let unix_secs = u64::try_from(now.timestamp()).unwrap_or(0);
         let subsec_millis = now.timestamp_subsec_millis();

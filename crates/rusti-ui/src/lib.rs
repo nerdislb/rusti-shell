@@ -10,6 +10,7 @@ pub mod css;
 pub mod desktop;
 mod displays;
 pub mod dock;
+mod extensions;
 mod laptop;
 pub mod launcher;
 pub mod model;

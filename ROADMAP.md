@@ -95,6 +95,9 @@ These additions can be tested independently of login and recovery.
 - [x] **Rusti Settings**
   Adjust bar and dock appearance, wallpaper accents, animations, custom widgets and laptop automation in the Control Center. The editor uses the existing TOML configuration.
   **Acceptance:** Apply valid changes without restarting the shell. Preserve comments and unrelated keys. Cancel without writing, flag concurrent edits before saving and keep the last working configuration on errors.
+- [x] **Local widget extensions and optional desktop cards**
+  Choose independent placements in Customize. Display the date, Desk task count, notes, live text or progress. Mirror already active bar data without starting another command.
+  **Acceptance:** An empty desktop by default. Keep clicks, keyboard focus and the working area free. Hide the new views on privacy changes. Drop removed entries on reload and test monitor changes.
 - [x] **Notification groups and app rules**
   Group history by app, let users silence individual apps and offer automatic Do Not Disturb while the focused window is fullscreen.
   **Acceptance:** Keep unread counts and actions tied to the correct notifications. Leaving fullscreen respects the latest manual DND choice and never replays suppressed cards.

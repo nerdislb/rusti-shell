@@ -1241,6 +1241,7 @@ fn compose_css_for_gtk_minor(
     out.push('\n');
     out.push_str(overview_css);
     crate::launcher::colors::css(&mut out);
+    out.push_str(include_str!("extensions/style.css"));
     // A layer rule alone is not enough on GTK 4.24+: GTK must also mark each
     // panel's Wayland background-effect region. Emit after built-in panel rules
     // and strictly before user overrides, while keeping older CSS parsers clean.
@@ -1445,7 +1446,7 @@ impl StyleManager {
     }
 }
 
-/// Returns `true` when `candidate` refers to `config.toml`, `theme.toml`, or `style.css`
+/// Returns `true` when `candidate` refers to the configuration, extension catalog, theme or stylesheet
 /// directly inside `paths.dir`.
 #[must_use]
 pub fn is_watched_config_path(paths: &ConfigPaths, candidate: &Path) -> bool {
@@ -1457,6 +1458,7 @@ pub fn is_watched_config_path(paths: &ConfigPaths, candidate: &Path) -> bool {
         paths.config_file.file_name(),
         paths.theme_file.file_name(),
         paths.style_file.file_name(),
+        Some(std::ffi::OsStr::new("extensions.toml")),
     ];
     if !watched_names.contains(&Some(file_name)) {
         return false;

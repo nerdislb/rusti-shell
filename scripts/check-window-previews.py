@@ -431,6 +431,104 @@ def check(work, run, start, ctl, mapped, pointer, daemon, until, require, env, c
         print("Static 4K, resize, 8 simultaneous sources, ninth refused, descriptors released OK")
         return
 
+    # Reuse the private PipeWire graph, session and monitor for optional cards.
+    def extensions():
+        config = work / "config/rusti/config.toml"
+        before = config.read_text()
+        catalog = config.with_name("extensions.toml")
+        tasks = work / "state/rusti/desk-tasks.json"
+        tasks.parent.mkdir(mode=0o700, exist_ok=True)
+        layer = "rusti-desktop-widgets"
+
+        def visible():
+            return mapped(layer)
+
+        def absent():
+            return not mapped(layer)
+
+        def set_tasks(rows):
+            tmp = tasks.with_suffix(".new")
+            tmp.write_text(json.dumps(rows))
+            tmp.chmod(0o600)
+            tmp.replace(tasks)
+
+        def pixels():
+            return run("grim", "-g", f"{pointer.width-295},0 295x405", "-")
+
+        until(permitted, "privacy before extensions")
+        require(absent(), "desktop not empty by default")
+        definition = '[build]\nversion=1\nsource="push"\ntitle="Build progress"\n'
+        catalog.write_text(definition)
+        ctl("reload")
+        ctl("widget", "set", "build", '{"percent":60}', success=False)
+        require(absent(), "install enabled extension")
+        set_tasks(["Private title"])
+        config.write_text(before + "\n[bar_extensions]\ntasks=true\n[desktop_widgets]\ntasks=true\nbuild=true\n")
+        ctl("reload")
+        item, = until(visible, "task count only")
+        require(item["layer"] == "bottom" and item["exclusive_zone"] == 0
+                and item["keyboard_interactivity"] == "none" and not item["focused"],
+                "widget layer can take focus or reserve space")
+        time.sleep(.25)
+        first = pixels()
+        set_tasks([{"title": "Another title", "context": "/example"}])
+        time.sleep(.4)
+        require(first == pixels(), "task names changed desktop pixels")
+        set_tasks(["A", {"title": "B"}])
+        until(lambda: pixels() != first, "atomic task count update")
+        tasks.chmod(0o644)
+        until(absent, "unsafe task data hidden")
+        tasks.chmod(0o600)
+        until(visible, "private task data restored")
+        ctl("widget", "set", "build", '{"text":"Rusti","percent":74}')
+        def two():
+            return len(visible()) == 1 and visible()[0]["h"] > item["h"]
+        until(two, "single stack, two cards")
+        for value in (0, 1, 100):
+            ctl("widget", "set", "build", json.dumps({"percent": value}))
+            time.sleep(.1)
+            require(two(), "progress endpoints must remain visible")
+        require("(progress) reported min width -" not in (work / "rustid.log").read_text(),
+                "invalid progress bar dimensions")
+        ctl("focus", "on")
+        until(absent, "Focus hides stack")
+        ctl("widget", "set", "build", '{"text":"updated while private"}')
+        require(absent(), "push bypassed Focus")
+        ctl("focus", "off")
+        until(two, "Focus ended")
+        sharing(True)
+        until(absent, "share hides cards")
+        sharing(False)
+        until(two, "unshare")
+        for flag in ("inactive", "locked"):
+            (work / flag).touch()
+            until(absent, "cards hidden when " + flag)
+            (work / flag).unlink()
+            until(two, "cards restored")
+        with (work / "test-pipewire.json").open("a") as out:
+            print("[broken\n]", file=out)
+        until(absent, "unknown graph hides cards")
+        (work / "test-pipewire.json").write_text("[]\n")
+        until(two, "graph restored")
+        catalog.write_text(definition + 'command=["false"]\n')
+        until(lambda: visible() and visible()[0]["h"] == item["h"], "invalid catalog entry only")
+        ctl("widget", "set", "build", '{"text":"rejected"}', success=False)
+        catalog.write_text(definition)
+        ctl("reload")
+        require(visible()[0]["h"] == item["h"], "stale push replayed")
+        ctl("widget", "set", "build", '{"percent":88}')
+        until(two, "catalog recovery")
+        ctl("widget", "set", "build", '{"visible":false}')
+        until(lambda: visible() and visible()[0]["h"] == item["h"], "hidden push")
+        config.write_text(before)
+        ctl("reload")
+        until(absent, "no layer after disabling desktop")
+        ctl("widget", "set", "build", '{"text":"inactive"}', success=False)
+        tasks.unlink()
+        catalog.unlink()
+        print("Widgets: opt-in, Desk count, privacy, live catalog, recovery and teardown OK")
+
+    extensions()
     bar = mapped("rusti-bar")[0]
     require(bar["w"] == bar["exclusive_zone"] == 36, "bar widened")
     x, y = bar["x"] + 18, pointer.height // 2

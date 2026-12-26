@@ -1,0 +1,53 @@
+
+.rusti-bar .extension-badge {
+    font-size: 10px;
+    font-weight: 600;
+    color: @rusti_accent;
+    padding: 3px 0;
+}
+.rusti-desktop-widgets { background: transparent; box-shadow: none; }
+.rusti-desktop-widgets .ext-card {
+    border: 1px solid alpha(@rusti_accent, 0.23);
+    border-radius: 18px;
+    padding: 16px 19px;
+    color: @rusti_fg;
+    background: alpha(mix(@rusti_bg, @rusti_accent, 0.055), 0.95);
+}
+.rusti-desktop-widgets .ext-card image,
+.rusti-desktop-widgets .ext-title {
+    color: @rusti_accent;
+    font-weight: 600;
+    font-size: 13px;
+}
+.rusti-desktop-widgets .ext-time {
+    font-size: 50px;
+    font-weight: 500;
+}
+.rusti-desktop-widgets .ext-value { font-size: 21px; font-weight: 600; }
+.rusti-desktop-widgets .ext-detail { color: @rusti_muted; font-size: 14px; }
+.rusti-desktop-widgets progressbar trough {
+    border: none;
+    box-shadow: none;
+    min-height: 5px;
+    margin-top: 6px;
+    border-radius: 5px;
+    background: alpha(@rusti_fg, 0.12);
+}
+.rusti-desktop-widgets progressbar progress {
+    /* Cancel the theme's negative margins when using a borderless trough. */
+    margin: 0;
+    min-width: 0;
+    border: none;
+    box-shadow: none;
+    min-height: 5px;
+    border-radius: 5px;
+    background: @rusti_accent;
+}
+.rusti-control-center .cc-customize-page .cc-tabs button {
+    min-width: 0;
+    padding: 6px 3px;
+}
+.rusti-control-center .cc-customize-page .cc-section button.cc-auto-color:not(.cc-swatch) {
+    min-width: 32px;
+    padding: 5px 9px;
+}

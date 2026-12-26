@@ -1,4 +1,5 @@
 //! On-demand Control Center editor. Only Apply hands a draft to the writer.
+mod extensions;
 mod panel;
 mod store;
 
@@ -435,7 +436,7 @@ fn load(
         };
         match &page {
             Page::General(recent) => populate(&form, &snap.config, &draft, recent),
-            Page::Panel => panel::populate(&form, &snap.config, &draft),
+            Page::Panel => panel::populate(&form, &snap.config, &draft, &snap.catalog),
         }
         status.set_text(message);
         let snapshot = RefCell::new(Some(snap));

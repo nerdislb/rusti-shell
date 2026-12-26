@@ -30,12 +30,12 @@ pub fn generate_theme_css(theme: &ThemeConfig) -> String {
          @define-color rusti_error {error};\n\
          @define-color rusti_border {border};\n\
          \n\
-         .rusti-bar {{\n\
+         .rusti-desktop-widgets, .rusti-bar {{\n\
              font-family: \"{font_ui}\", sans-serif;\n\
              color: @rusti_fg;\n\
          }}\n\
          \n\
-         .rusti-bar .clock {{\n\
+         .rusti-desktop-widgets .ext-time, .rusti-bar .clock {{\n\
              font-family: \"{font_clock}\", serif;\n\
          }}\n\
          \n\

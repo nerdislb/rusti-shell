@@ -89,6 +89,8 @@ editor = [] # e.g. ["satty", "--filename"]; the image path is appended
 ocr = [] # e.g. ["tesseract", "-l", "eng"]; the image path and "stdout" are appended
 audio = false # also record the default audio output
 
+# Control Center → Customize → Widgets writes [bar_extensions] and
+# [desktop_widgets] here. Both are empty by default. See docs/extensions.md.
 # To enable a custom pill, add "widget:inbox" to a [bar] section or group
 # and uncomment the table header. No command is needed for socket updates:
 # rustictl widget set inbox '{"text":"3","tooltip":"Unread","class":"new"}'
