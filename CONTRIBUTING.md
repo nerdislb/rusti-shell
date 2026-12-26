@@ -38,7 +38,9 @@ From the repository root, run these checks in a subshell so isolation settings d
 
 The fixtures skip only Umbriel's real configuration validator. With Umbriel 1.1 installed, run `/usr/bin/python3 -I scripts/check-m4-session.py` for that check too. This is still not a login test.
 
-For changes to Recovery, build the release binaries and run `/usr/bin/python3 -I scripts/check-geometry-motion.py --recovery` with the local compositor dependencies and Foot. It checks automatic history, single-key restoration and two rounds of workspace launches on an isolated display. The GTK navigation and cancellation test in `scripts/check-desk.py --gtk` also requires an isolated display and private bus.
+For changes to Recovery, build with `cargo build --release --workspace --locked`. Run `/usr/bin/python3 -I scripts/check-recovery-writes.py` on Linux with `strace` and permission to trace child processes. It uses temporary configuration and state directories to simulate disk-full errors and process termination at each write, sync and rename. It reopens the files with a fresh process and checks undo. Testing physical power loss requires separate equipment.
+
+Run `/usr/bin/python3 -I scripts/check-geometry-motion.py --recovery` with the local compositor dependencies and Foot. It checks automatic history, cleanup, single-key restoration, unavailable launch targets and two rounds of workspace launches on an isolated display. The GTK navigation and cancellation test in `scripts/check-desk.py --gtk` also requires an isolated display and private bus.
 
 For shell changes, build the release binaries and run `/usr/bin/python3 -I scripts/check-m4.py` with the local compositor dependencies, including Pillow and `grim`. It uses a private desktop and includes a 60-second idle sample. Read the [harness limitations](docs/reference.md#isolated-dev-harness-and-acceptance-gates) before using other scripts: a nested display does not necessarily isolate system services or audio. A nested lock does not secure the host. Test real login, lock and suspend only with explicit approval, a local recovery console and a fallback login. See the [session guide](session/README.md).
 

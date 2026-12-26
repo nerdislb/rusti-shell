@@ -116,6 +116,47 @@ class Recovery(unittest.TestCase):
             resume(row, app, plans[0])
         assert not self.calls
 
+    def test_removed_app_renamed_workspace_and_missing_display(self):
+        row = self.record()
+        self.empty()
+        app, project = row["spaces"]
+        plans = self.d["inspect_session"](row)
+        self.d["resolve_session_app"] = lambda *_: None
+        self.spaces[1]["name"] = "Renamed"
+        for target, old in zip((app, project), plans):
+            with self.assertRaises(self.d["Stale"]):
+                self.d["resume_space"](row, target, old)
+        new = self.d["inspect_session"](row)
+        assert "unavailable" in new[0] and "Create" in new[1][1]
+        self.spaces.pop(0)
+        assert "display unavailable" in self.d["inspect_session"](row)[0]
+        assert not self.calls
+
+    def test_moved_project_folder_never_launches(self):
+        folder = self.config.parent / "Atlas"
+        folder.mkdir()
+        self.config.write_text(self.config.read_text() + f'path="{folder}"\n')
+        row = self.record()
+        self.empty()
+        saved = self.d["inspect_session"](row)[1]
+        moved = folder.rename(folder.with_name("Moved"))
+        for _ in range(2):
+            assert "folder" in self.d["inspect_session"](row)[1]
+            with self.assertRaises(self.d["Stale"]):
+                self.d["resume_space"](row, row["spaces"][1], saved)
+            if not folder.exists():
+                folder.symlink_to(moved)
+        assert not self.calls
+
+    def test_duplicate_launch_targets_cannot_be_loaded(self):
+        row = self.record()
+        row["spaces"][0]["apps"] *= 2
+        row["id"] = self.d["fingerprint"]("session-1", row["time"], row["spaces"])
+        self.file.write_text(json.dumps([row]))
+        with self.assertRaises(self.d["Stale"]):
+            self.d["session_history"]()
+        assert not self.calls
+
     def test_focus_changed_before_launch(self):
         row = self.record()
         self.empty()
@@ -184,6 +225,22 @@ def check_private(work, run, start, ctl, stop, until, env):
     assert config.read_text() == edited.replace("width = 48", "width = 36")
     print("Recovery: automatic, deduplicated and reversible settings history OK")
 
+    settings = config.read_bytes()
+    stale = history()["history_revision"]
+    manual = json.loads(ctl("recovery", "save"))["entries"][0]
+    review = history()
+    ctl("recovery", "clear", "--include-manual", "--expect-history", stale, success=False)
+    assert history() == review
+    ctl("recovery", "clear", "--expect-history", review["history_revision"])
+    assert history()["entries"] == [manual]
+    ctl("recovery", "forget", "--snapshot", manual["id"], "--expect-history",
+        history()["history_revision"])
+    assert history()["entries"] == []
+    ctl("recovery", "save")
+    ctl("recovery", "clear", "--expect-history", history()["history_revision"], "--include-manual")
+    assert history()["entries"] == [] and config.read_bytes() == settings
+    print("Recovery: protected manual, stale cleanup, single deletion and full clear OK")
+
     def helper(*args):
         # A newly launched application can inherit stdout. Do not wait for EOF.
         with (work/"recovery.log").open("ab") as log:
@@ -196,6 +253,9 @@ else:
     row = d["session_history"]()[0]
     i = next(i for i, s in enumerate(row["spaces"]) if (s["name"] or "1") == sys.argv[2])
     plan = d["inspect_session"](row)[i]
+    if len(sys.argv) == 4:
+        assert isinstance(plan, str) and sys.argv[3] in plan, plan
+        raise SystemExit(0)
     assert isinstance(plan, tuple), plan
     result = d["resume_space"](row, row["spaces"][i], plan)
     assert result.startswith("Workspace opened."), result
@@ -211,7 +271,9 @@ else:
     def client(app):
         return next((w for w in windows() if w["app_id"] == app), None)
 
-    config.write_text(config.read_text() + f'\n[[launcher.projects]]\nname="Atlas"\npath="{work}/home"\n'
+    project = work / "studio-project"
+    project.mkdir()
+    config.write_text(config.read_text() + f'\n[[launcher.projects]]\nname="Atlas"\npath="{project}"\n'
                       'workspace="Atlas"\ncommand=["foot","-a","project-editor","sleep","60"]\n')
     ctl("reload")
     for app in ("studio", "notes"):
@@ -234,6 +296,15 @@ else:
     for process in clients:
         stop(process)
     until(lambda: not windows(), "close synthetic clients")
+    app_file = work / "data/applications/studio.desktop"
+    removed = app_file.rename(work / "removed.desktop")
+    moved = project.rename(work / "moved-project")
+    helper("1", "unavailable")
+    helper("Atlas", "folder missing")
+    assert not windows()
+    removed.rename(app_file)
+    moved.rename(project)
+    print("Recovery: missing app and moved project blocked on isolated desktop OK")
     for app, name in cases:
         helper(name)
         until(lambda: client(app), "resume " + app)

@@ -106,6 +106,20 @@ enum RecoveryAction {
     List,
     /// Save a manual settings checkpoint.
     Save,
+    /// Remove automatic and undo entries. Manual entries require --include-manual.
+    Clear {
+        #[arg(long)]
+        expect_history: String,
+        #[arg(long)]
+        include_manual: bool,
+    },
+    /// Remove one backup from the reviewed settings history.
+    Forget {
+        #[arg(long)]
+        expect_history: String,
+        #[arg(long)]
+        snapshot: String,
+    },
     /// Restore one supported setting after checking the current revision.
     Restore {
         key: String,
@@ -249,10 +263,28 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
     };
     let (request, status_json) = match cli.command {
         Command::Recovery { action } => {
-            use rusti_core::recovery::{Action, run};
+            use rusti_core::recovery::{Action, Removal, run};
             let result = match &action {
                 RecoveryAction::List => run(Action::List),
                 RecoveryAction::Save => run(Action::Save),
+                RecoveryAction::Clear {
+                    expect_history,
+                    include_manual,
+                } => run(Action::Clear {
+                    expect_history,
+                    removal: if *include_manual {
+                        Removal::All
+                    } else {
+                        Removal::KeepManual
+                    },
+                }),
+                RecoveryAction::Forget {
+                    expect_history,
+                    snapshot,
+                } => run(Action::Clear {
+                    expect_history,
+                    removal: Removal::One(snapshot),
+                }),
                 RecoveryAction::Restore {
                     snapshot,
                     expect,

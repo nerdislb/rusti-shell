@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const LIMIT: usize = 32;
+// Reserve a slot each for the latest undo point and the automatic setting.
+const MANUAL_LIMIT: usize = LIMIT - 2;
+const FULL: &str = "Manual backup limit reached. Delete a manual backup in Recovery first.";
 const MAX: u64 = 1024 * 1024;
 const INVALID: &str = "Check config.toml before using Recovery.";
 const STORAGE: &str = "Recovery storage is busy or unsafe. Check permissions and retry.";
@@ -209,8 +212,9 @@ impl History {
         if history.entries.len() > LIMIT {
             return Err(CORRUPT);
         }
+        let mut ids = std::collections::BTreeSet::new();
         for e in &history.entries {
-            if e.digest()? != e.id {
+            if e.digest()? != e.id || !ids.insert(&e.id) {
                 return Err(CORRUPT);
             }
         }
@@ -228,11 +232,43 @@ impl History {
             values: values.clone(),
         };
         e.id = e.digest()?;
-        self.entries.retain(|old| old.id != e.id);
+        if self.entries.iter().any(|old| old.id == e.id) {
+            return Ok(());
+        }
+        if kind == Kind::Manual
+            && self
+                .entries
+                .iter()
+                .filter(|old| old.kind == Kind::Manual)
+                .count()
+                >= MANUAL_LIMIT
+        {
+            return Err(FULL);
+        }
+        if self.entries.len() == LIMIT {
+            // Existing histories may already have 31 or 32 manual entries.
+            // Never make room by discarding one of them.
+            let undo = self.entries.iter().position(|old| old.kind == Kind::Before);
+            let discard = self
+                .entries
+                .iter()
+                .enumerate()
+                .rfind(|(i, old)| {
+                    old.kind != Kind::Manual && (kind == Kind::Before || Some(*i) != undo)
+                })
+                .map(|(i, _)| i)
+                .ok_or(FULL)?;
+            self.entries.remove(discard);
+        }
         self.entries.insert(0, e);
-        self.entries.truncate(LIMIT);
         Ok(())
     }
+}
+
+pub enum Removal<'a> {
+    KeepManual,
+    All,
+    One(&'a str),
 }
 
 /// Operations on this user's local configuration only. No shell connection.
@@ -243,6 +279,10 @@ pub enum Action<'a> {
         snapshot: &'a str,
         expect: &'a str,
         key: &'a str,
+    },
+    Clear {
+        expect_history: &'a str,
+        removal: Removal<'a>,
     },
     Automatic(&'a Config),
 }
@@ -313,19 +353,41 @@ fn perform(config: &Path, state: &Path, action: Action<'_>) -> Result<Value> {
     } else {
         History::default()
     };
+    let history_revision = sha(bytes.as_deref().unwrap_or_default());
     let mut update = None;
-    let kind = match action {
+    let mut removed = 0;
+    match action {
         Action::List => {
             return Ok(
-                json!({"entries":history.entries,"revision":revision,"current":current,"automatic":cfg.recovery.automatic,"limit":LIMIT}),
+                json!({"entries":history.entries, "revision":revision, "current":current,
+                       "history_revision":history_revision, "automatic":cfg.recovery.automatic,
+                       "limit":LIMIT, "manual_limit":MANUAL_LIMIT}),
             );
         }
-        Action::Save => Kind::Manual,
+        Action::Clear {
+            expect_history,
+            removal,
+        } => {
+            if expect_history != history_revision {
+                return Err(STALE);
+            }
+            let old_len = history.entries.len();
+            history.entries.retain(|e| match removal {
+                Removal::KeepManual => e.kind == Kind::Manual,
+                Removal::All => false,
+                Removal::One(id) => e.id != id,
+            });
+            removed = old_len - history.entries.len();
+            if removed == 0 {
+                return Err(STALE);
+            }
+        }
+        Action::Save => history.push(&current, Kind::Manual)?,
         Action::Automatic(_) => {
             if history.entries.first().is_some_and(|e| e.values == current) {
                 return Ok(Value::Null);
             }
-            Kind::Auto
+            history.push(&current, Kind::Auto)?;
         }
         Action::Restore {
             snapshot,
@@ -342,31 +404,55 @@ fn perform(config: &Path, state: &Path, action: Action<'_>) -> Result<Value> {
                 .and_then(|e| e.values.get(key))
                 .ok_or(STALE)?;
             update = Some(patch(&source, key, value, current.clone())?);
-            Kind::Before
+            history.push(&current, Kind::Before)?;
         }
-    };
-    history.push(&current, kind)?;
+    }
     let out = serde_json::to_vec(&history).map_err(|_| STORAGE)?;
     if out.len() > MAX as usize {
         return Err(STORAGE);
     }
-    // A restore must not replace the live file if the undo point failed.
+    // The durable Before entry is our undo record. The only other write is a
+    // single atomic rename of config.toml, so there is no partial TOML to replay.
+    let unchanged = || {
+        if read(config, false)? != source.as_bytes() {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
+        Ok(())
+    };
     history_lock
-        .replace_checked(&out, || match (read(&path, true), &bytes) {
-            (Ok(now), Some(old)) if now == *old => Ok(()),
-            (Err(e), None) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            _ => Err(io::ErrorKind::InvalidData.into()),
+        .publish_checked(&out, || {
+            unchanged()?;
+            match (read(&path, true), &bytes) {
+                (Ok(now), Some(old)) if now == *old => Ok(()),
+                (Err(e), None) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                _ => Err(io::ErrorKind::InvalidData.into()),
+            }
         })
-        .map_err(|_| STORAGE)?;
+        .map_err(|e| {
+            if e.kind() == io::ErrorKind::InvalidData {
+                STALE
+            } else {
+                STORAGE
+            }
+        })?;
+    history_lock
+        .sync_dir()
+        .map_err(|_| "History sync failed. Settings unchanged. Refresh Recovery.")?;
+    if removed > 0 {
+        return Ok(json!({"removed":removed}));
+    }
     if let Some(text) = update {
         config_lock
-            .replace_checked(text.as_bytes(), || {
-                if read(config, false)? != source.as_bytes() {
+            .publish_checked(text.as_bytes(), || {
+                if read(&path, true)? != out {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
-                Ok(())
+                unchanged()
             })
             .map_err(|_| "Could not replace the settings. Refresh Recovery.")?;
+        config_lock.sync_dir().map_err(
+            |_| "Settings replaced but disk sync failed. Check the file before retrying.",
+        )?;
     }
     Ok(json!({"entries":&history.entries[..1]}))
 }
@@ -517,12 +603,139 @@ mod tests {
                 format!("[bar]\nwidth={}\nopacity={}", n + 25, f64::from(n) / 43.1),
             )
             .expect("edit");
-            s.run(Action::Save).expect("save");
+            let cfg: Config =
+                toml::from_str(&fs::read_to_string(&s.config).expect("settings")).expect("valid");
+            s.run(Action::Automatic(&cfg)).expect("automatic");
         }
         let v = s.run(Action::List).expect("list");
         let rows = v["entries"].as_array().expect("history");
         assert_eq!(rows.len(), LIMIT);
         assert_eq!(rows[0]["values"]["bar.width"], 64);
         assert_eq!(rows[LIMIT - 1]["values"]["bar.width"], 33);
+    }
+    #[test]
+    fn protected_manual_and_undo_survive_rotation_and_bad_configs() {
+        let s = Store::new("# fixture");
+        let mut ids = Vec::new();
+        for n in 0..MANUAL_LIMIT {
+            fs::write(&s.config, format!("[bar]\nwidth={}\n", n + 34)).expect("fixture");
+            let saved = s.run(Action::Save).expect("save");
+            ids.push(saved["entries"][0]["id"].clone());
+        }
+        let other = "[bar]\nwidth=66\n";
+        fs::write(&s.config, other).expect("edit");
+        assert_eq!(s.run(Action::Save), Err(FULL));
+        let list = s.run(Action::List).expect("list");
+        let before = s.restore(&list, "bar.width").expect("undo slot")["entries"][0]["id"].clone();
+        for n in 0..45 {
+            let text = format!("[bar]\nwidth={}\n", n + 26);
+            fs::write(&s.config, &text).expect("fixture");
+            s.run(Action::Automatic(&toml::from_str(&text).expect("valid")))
+                .expect("rotation");
+        }
+        let v = s.run(Action::List).expect("history");
+        let rows = v["entries"].as_array().expect("entries");
+        assert_eq!(rows.len(), LIMIT);
+        for id in ids.iter().chain([&before]) {
+            assert!(rows.iter().any(|e| e["id"] == *id));
+        }
+        assert_eq!(rows[0]["values"]["bar.width"], 70);
+        let h = s.history();
+        let data = fs::read(&h).expect("history");
+        fs::write(&s.config, "[bar]\nwidth='oops'").expect("bad config");
+        for _ in 0..40 {
+            assert_eq!(s.run(Action::Automatic(&Config::default())), Err(INVALID));
+        }
+        assert_eq!(fs::read(h).expect("history"), data);
+    }
+
+    #[test]
+    fn clean_up_exact_reviewed_entries_only() {
+        let s = Store::new("# defaults");
+        let id = s.run(Action::Save).expect("manual")["entries"][0]["id"].clone();
+        let list = || s.run(Action::List).expect("history");
+        let initial = list();
+        let initial_rev = initial["history_revision"].as_str().expect("hash");
+        let clear = |v: &Value, removal| {
+            s.run(Action::Clear {
+                expect_history: v["history_revision"].as_str().expect("hash"),
+                removal,
+            })
+        };
+        let config = "[bar]\nwidth=52";
+        fs::write(&s.config, config).expect("fixture");
+        s.run(Action::Automatic(&toml::from_str(config).expect("valid")))
+            .expect("automatic");
+        let updated = list();
+        assert_ne!(initial_rev, updated["history_revision"]);
+        assert_eq!(clear(&initial, Removal::All), Err(STALE));
+        assert_eq!(clear(&updated, Removal::One("missing")), Err(STALE));
+        assert_eq!(list(), updated);
+        assert_eq!(
+            clear(&updated, Removal::KeepManual).expect("automatic")["removed"],
+            1
+        );
+        assert_eq!(list()["entries"], initial["entries"]);
+        assert_eq!(
+            clear(&list(), Removal::One(id.as_str().expect("id"))).expect("manual")["removed"],
+            1
+        );
+        assert_eq!(list()["entries"], json!([]));
+        s.run(Action::Save).expect("manual");
+        assert_eq!(clear(&list(), Removal::All).expect("all")["removed"], 1);
+        assert_eq!(list()["entries"], json!([]));
+        assert_eq!(fs::read_to_string(s.config).expect("settings"), config);
+    }
+
+    #[test]
+    fn ambiguous_id_never_deletes_multiple_backups() {
+        let s = Store::new("# defaults");
+        let entry = s.run(Action::Save).expect("manual")["entries"][0].clone();
+        let data = json!({"entries":[entry, entry]}).to_string();
+        let path = s.history();
+        fs::write(&path, &data).expect("duplicated record");
+        let clear = Action::Clear {
+            expect_history: &sha(data.as_bytes()),
+            removal: Removal::One(entry["id"].as_str().expect("id")),
+        };
+        assert_eq!(s.run(clear), Err(CORRUPT));
+        assert_eq!(fs::read_to_string(path).expect("intact"), data);
+    }
+
+    #[test]
+    fn legacy_full_manual_history_requires_explicit_deletion() {
+        let s = Store::new("# fixture");
+        s.run(Action::List).expect("prepare");
+        let mut old = History::default();
+        for n in 0..LIMIT {
+            let mut cfg = Config::default();
+            cfg.bar.width = n as u32 + 34;
+            let mut e = Entry {
+                time: n as u64,
+                id: String::new(),
+                kind: Kind::Manual,
+                values: settings(&cfg),
+            };
+            e.id = e.digest().expect("id");
+            old.entries.push(e);
+        }
+        let file = s.state.join("recovery").join(format!(
+            "settings-{}.json",
+            &sha(s.config.as_os_str().as_encoded_bytes())[..24]
+        ));
+        let legacy = serde_json::to_vec(&old).expect("legacy");
+        fs::write(&file, &legacy).expect("old file");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("permissions");
+        let v = s.run(Action::List).expect("list");
+        assert_eq!(s.run(Action::Automatic(&Config::default())), Err(FULL));
+        assert_eq!(s.restore(&v, "bar.width"), Err(FULL));
+        assert_eq!(fs::read(&file).expect("unchanged"), legacy);
+        assert_eq!(fs::read_to_string(&s.config).expect("config"), "# fixture");
+        fs::write(&file, r#"{"version":99,"entries":[]}"#).expect("future");
+        assert_eq!(s.run(Action::Save), Err(CORRUPT));
+        assert_eq!(
+            fs::read_to_string(&file).expect("intact"),
+            r#"{"version":99,"entries":[]}"#
+        );
     }
 }

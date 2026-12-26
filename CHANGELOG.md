@@ -5,7 +5,8 @@ See the [roadmap](ROADMAP.md) for planned work. Entries below describe changes a
 ## Unreleased
 
 - Add local history for 16 settings in Desk → Recovery. Compare saved values, restore one setting and keep an undo copy.
-- Save sessions on request and review each workspace before reopening a verified project or missing installed apps.
+- Protect up to 30 manual settings backups from rotation and allow deliberate deletion of one entry or the full history. Require a synced undo copy before restoring a setting.
+- Save sessions on request and review each workspace before reopening a verified project or missing installed apps. Check for moved folders and unavailable apps again at confirmation and ignore repeated clicks.
 
 - Queue notification actions in input order so turning Quiet off wins over a preceding timer. Refresh the Focus end time after waking.
 - Keep keyboard focus on a moved Control Center tile.

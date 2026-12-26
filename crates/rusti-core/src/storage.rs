@@ -40,11 +40,15 @@ impl LockedTarget {
     /// Sync contents before publishing the replacement. After rename the
     /// new file is authoritative even on filesystems without directory sync.
     pub fn replace(&self, bytes: &[u8]) -> io::Result<()> {
-        self.replace_checked(bytes, || Ok(()))
+        self.publish_checked(bytes, || Ok(()))?;
+        self.sync();
+        Ok(())
     }
 
     /// Check for non-cooperating edits after the slow write and sync, just before rename.
-    pub(crate) fn replace_checked(
+    /// Call sync_dir after publishing. Recovery must know whether this succeeded
+    /// before committing a second file.
+    pub(crate) fn publish_checked(
         &self,
         bytes: &[u8],
         check: impl FnOnce() -> io::Result<()>,
@@ -54,8 +58,11 @@ impl LockedTarget {
         temp.as_file().sync_all()?;
         check()?;
         temp.persist(&self.target).map_err(|e| e.error)?;
-        self.sync();
         Ok(())
+    }
+
+    pub(crate) fn sync_dir(&self) -> io::Result<()> {
+        self.dir.sync_all()
     }
 
     pub fn remove(&self) -> io::Result<()> {
@@ -65,7 +72,7 @@ impl LockedTarget {
     }
 
     fn sync(&self) {
-        if let Err(err) = self.dir.sync_all() {
+        if let Err(err) = self.sync_dir() {
             tracing::warn!(error = %err, "could not sync directory after update");
         }
     }

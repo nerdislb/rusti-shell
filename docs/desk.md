@@ -45,7 +45,11 @@ To use another read-only agent, create a private `desk-task-agent.json` (mode 06
 
 Open **Recovery → Settings history** with `rusti-desk --recovery`. Use **Back up now** for a manual checkpoint. Choose a version to compare it with the current configuration. **Restore…** shows one change for confirmation. Desk requests a reload after saving. To undo, pick **Before restore** and restore that key again. A conflicting edit requires a refresh. Recovery needs a valid local `config.toml` and a matching `rustictl`. Use **Versions** separately to change the installed shell.
 
-The shell saves selected settings after a clean start and successful reload when they differ from the latest entry. The 32 most recent entries per configuration path share one limit, including manual and pre-restore backups. Private local history lives under `$XDG_STATE_HOME/rusti/recovery/` (normally `~/.local/state/rusti/recovery/`). A damaged history, an unsafe path or failure to write the undo copy blocks restoration. File checksums detect accidental changes. Keep an independent backup for disk loss.
+The shell saves selected settings after a clean start and successful reload when they differ from the latest entry. Each configuration path has 32 slots. You can save up to 30 manual backups. Automatic cleanup leaves manual backups alone and keeps the most recent undo copy. Older histories with 31 or 32 manual backups stay intact. If there is no room for an undo copy, restoration waits until you delete a backup.
+
+Use **Delete backup…** to remove a single entry or **Clear history…** to review the whole list. In a mixed history, **Keep manual** removes only automatic and undo entries. **Delete all** also removes manual backups. Deletion requires confirmation and stops if the history changed since the preview. It leaves current settings and saved sessions intact. Automatic backups continue if enabled.
+
+Private local history lives under `$XDG_STATE_HOME/rusti/recovery/` (normally `~/.local/state/rusti/recovery/`). The shell checks the history, writes and syncs the undo copy and its directory, then replaces the configuration in one atomic rename. Failure to save the undo copy stops the restore. If the final directory sync fails after replacement, check the current setting before retrying. File checksums detect accidental changes. A damaged history or an unsafe path blocks restoration. Keep an independent backup for disk loss.
 
 History covers the color profile, bar width and opacity, dock icon size, animation switch, duration and intensity, quick controls (including timer labels), fullscreen Quiet, battery warnings, threshold and power saving, indicator duration, volume and brightness steps and volume limit. Custom CSS, app rules, commands, projects, other files and activity history stay outside this set. To stop automatic backups while keeping manual and undo copies, add this section to `config.toml`:
 
@@ -62,11 +66,16 @@ rustictl recovery list
 rustictl recovery restore bar.width --snapshot "$snapshot_id" --expect "$revision"
 ```
 
+To delete entries from the command line, review a fresh list and use its top-level `history_revision` for each action. This value tracks the history file. The `revision` above tracks the configuration. The CLI acts immediately, without a confirmation dialog.
+
+- `rustictl recovery forget --snapshot "$snapshot_id" --expect-history "$history_revision"` deletes one entry.
+- `rustictl recovery clear --expect-history "$history_revision"` keeps manual entries. Add `--include-manual` to remove them too.
+
 ### Saved sessions
 
 Open `rusti-desk --sessions` and choose **Save session**. Up to eight sessions fit in `desk-sessions.json` in the Rusti state directory (64 KiB total, up to 64 workspaces and 32 apps per workspace). Desk records workspace names or output and number, project references, installed app IDs and checksums. Names and IDs may be sensitive. **Forget…** removes an entry and leaves open windows alone. There is no background collection or automatic launch at login.
 
-Choose **Review…** and confirm one workspace at a time. Desk returns to an occupied project or starts its current, verified preset on an empty workspace. Other workspaces use the matching installed desktop entries. Unrecognized or ambiguous applications are skipped during capture. Apps already detected elsewhere stay in place. A missing output for a numbered workspace, conflicting name, changed app entry or edited project can block the action. Refresh and check the target before saving a replacement.
+Choose **Review…** and confirm one workspace at a time. Desk returns to an occupied project or starts its current, verified preset on an empty workspace. Other workspaces use the matching installed desktop entries. Unrecognized or ambiguous applications are skipped during capture. Apps already detected elsewhere stay in place. Desk shows when it will create a named workspace and rechecks the plan at confirmation. A missing output for a numbered workspace, conflicting name, removed or changed app, edited preset or missing or symlinked project folder blocks the affected action. A repeated click while the dialog is open has no effect. Refresh and check the target before saving a replacement.
 
 This restores launch targets. Umbriel and each app determine final placement and startup behavior. Desk saves no window titles, document contents, unsaved edits, window positions, command lines or agent conversations. Apps can reopen their own documents.
 

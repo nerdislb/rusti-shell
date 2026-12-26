@@ -522,8 +522,10 @@ print('{{"agents":{{"blocked":3,"error":0,"finished":0,"working":0,"idle":0}}}}'
         calls = []
         def recovery(*args):
             calls.append(args)
+            if args[0] in ("clear", "forget"):
+                return {"removed":1}
             return {"entries":[latest, saved], "current":{"bar.width":42}, "revision":"b"*64,
-                    "limit":32, "automatic":True}
+                    "limit":32, "automatic":True, "history_revision":"d"*64, "manual_limit":30}
         globals_["recovery_cli"] = recovery
         def wait_until(check):
             end = time.monotonic() + 4
@@ -551,5 +553,46 @@ print('{{"agents":{{"blocked":3,"error":0,"finished":0,"working":0,"idle":0}}}}'
         widget(Gtk.Button, lambda w:w.get_label()=="Back up now").emit("clicked")
         wait_until(lambda: not app.recovery_pending and ("save",) in calls)
         print("Recovery: two deep links, restore dialog, cancellation and manual backup OK")
+        def click_dialog(button_name, choice, double=False):
+            button = widget(Gtk.Button, lambda w: w.get_label() == button_name)
+            button.emit("clicked")
+            if double:
+                button.emit("clicked")
+            def dialogs():
+                return [w for w in app.win.get_toplevels()
+                        if w.get_transient_for() == app.win and w.get_visible()]
+            wait_until(dialogs)
+            assert len(dialogs()) == 1
+            dialog = dialogs()[0]
+            target = next(w for w in descendants(dialog) if isinstance(w, Gtk.Button)
+                          and w.get_label() == choice)
+            target.emit("clicked")
+            wait_until(lambda: not dialog.get_visible() and not app.recovery_pending)
+        click_dialog("Clear history…", "Cancel")
+        assert not any(c[0] == "clear" for c in calls)
+        click_dialog("Clear history…", "Keep manual")
+        assert ("clear", "--expect-history", "d"*64) in calls
+        click_dialog("Clear history…", "Delete all")
+        assert ("clear", "--include-manual", "--expect-history", "d"*64) in calls
+        click_dialog("Delete backup…", "Delete")
+        assert ("forget", "--snapshot", saved["id"], "--expect-history", "d"*64) in calls
+        print("Recovery: cancel, keep manual, delete all and delete one OK")
+
+        launches = []
+        sample = {"time":1700000000000, "spaces":[{"name":"Atlas"}]}
+        globals_.update(session_history=lambda: [sample], inspect_session=lambda row: [(1,"Atlas",())],
+                        resume_space=lambda *a: launches.append(a) or "Workspace opened.")
+        # Allow async page loading and the real GTK dialog. Only the launch is synthetic.
+        del app.task
+        navigate("--sessions", "Recovery")
+        def reviewed():
+            return any(isinstance(w, Gtk.Button) and w.get_label()=="Review…"
+                       for w in descendants(app.body))
+        wait_until(reviewed)
+        click_dialog("Review…", "Resume", double=True)
+        wait_until(reviewed)
+        widget(Gtk.Button, lambda w: w.get_label()=="Review…").emit("clicked")
+        assert len(launches) == 1 and "already requested" in app.note.get_label()
+        print("Recovery: double activation and repeat while the app opens made one request OK")
         app.win.close()
         print("Desk: all GTK views, running and selected builds, blocked rollback: OK")

@@ -832,6 +832,12 @@ def recovery_cli(*args):
         return json.loads(run(["rustictl", "recovery", *args], timeout=6))
     except sp.CalledProcessError as e:
         error = e.stderr or b""
+        if b"Manual backup limit" in error:
+            raise Stale("History full. Delete a manual backup first.") from None
+        if b"History sync failed" in error:
+            raise Stale("Could not confirm the history write. Settings unchanged. Refresh Recovery.") from None
+        if b"Settings replaced but disk sync failed" in error:
+            raise Stale("Settings replaced but disk sync failed. Check the file before retrying.") from None
         if b"Refresh Recovery" in error:
             raise Stale("Settings or backup changed. Refresh Recovery.") from None
         if b"unrecognized subcommand" in error:
@@ -841,6 +847,11 @@ def recovery_cli(*args):
         if b"config.toml" in error:
             raise Stale("Check config.toml and its permissions before using Recovery.") from None
         raise Stale("Could not access settings or history. Check permissions and refresh.") from None
+
+
+def remove_backups(data, *args):
+    result = recovery_cli(*args, "--expect-history", data["history_revision"])
+    return f"Deleted {count_label(result['removed'], 'backup')}."
 
 
 def restore_setting(row, revision, key):
@@ -898,6 +909,7 @@ def session_history():
                       and 0 <= row["time"] < 32503680000000 and isinstance(row["spaces"], list)
                       and 1 <= len(row["spaces"]) <= 64
                       and row["id"] == fingerprint("session-1", row["time"], row["spaces"]))
+        targets = set()
         for space in row["spaces"]:
             session_check(set(space) == {"name", "index", "output", "project", "apps"})
             name, index, output = space["name"], space["index"], space["output"]
@@ -905,14 +917,22 @@ def session_history():
                           and ((name and name.isprintable() and len(name.encode()) <= 64
                                 and not name.startswith("-") and index == 0 and not output)
                                or (not name and 1 <= index <= 64 and SAFE_ID.fullmatch(output))))
+            identity = (name, index, output)
+            session_check(identity not in targets)
+            targets.add(identity)
             session_check(isinstance(space["apps"], list) and len(space["apps"]) <= 32)
             if space["project"]:
                 session_check(name and DIGEST.fullmatch(space["project"]) and not space["apps"])
             else:
                 session_check(space["project"] == "" and (space["apps"] or name))
-            for app, desktop, digest in space["apps"]:
+            seen = set()
+            for item in space["apps"]:
+                session_check(isinstance(item, list) and len(item) == 3
+                              and all(isinstance(part, str) for part in item))
+                app, desktop, digest = item
                 session_check(SAFE_ID.fullmatch(app) and SAFE_ID.fullmatch(desktop)
-                              and DIGEST.fullmatch(digest))
+                              and DIGEST.fullmatch(digest) and desktop not in seen)
+                seen.add(desktop)
     return rows
 
 
@@ -1061,6 +1081,8 @@ def session_project(space, projects):
     current = catalog.get(name)
     if name in conflicts or (current[3] if current else "") != space["project"]:
         raise Stale("Project changed or ambiguous. Check Spaces and save a new session.")
+    if current and current[1] and canonical(current[1]) != str(Path(current[1])):
+        raise Stale("Project folder missing or linked. Check Spaces before resuming.")
     return current
 
 
@@ -1068,9 +1090,12 @@ def session_plan(space, projects, live, index):
     project = session_project(space, projects)
     target = session_target(space, live)
     identity = target["id"] if target else None
+    create = target is None and bool(space["name"])
     if project:
         apps = ", ".join(project[2])
-        return (identity, f"Project  ·  {project[0]}\n{apps}\nSwitch if occupied, otherwise start the preset.", ())
+        action = ("Create workspace and start the preset." if create else
+                  "Switch if occupied, otherwise start the preset.")
+        return (identity, f"Project  ·  {project[0]}\n{apps}\n{action}", ())
     missing, present = [], []
     for app, key, digest in space["apps"]:
         value = resolve_session_app(index, app)
@@ -1078,7 +1103,7 @@ def session_plan(space, projects, live, index):
             raise Stale(f"{key} changed or is unavailable. Check the app and save a new session.")
         active = any(key in index.get(a.lower(), ()) for w in live for a in w["windows"])
         (present if active else missing).append(key)
-    detail = []
+    detail = ["Create workspace"] if create else []
     if missing:
         detail.append("Open  ·  " + ", ".join(missing))
     if present:
@@ -1210,6 +1235,7 @@ class Desk(Gtk.Application):
         self.space_drafts = {}
         self.recovery_view = "settings"
         self.resuming = {}
+        self.recovery_prompt = False
         self.recovery_pending = False
         self.task_windows = {}
         self.win = None
@@ -1986,8 +2012,22 @@ class Desk(Gtk.Application):
         def loaded(data):
             progress.set_visible(False)
             automatic = "Automatic backups on" if data["automatic"] else "Automatic backups off"
-            self.row(f"{automatic}\nUp to {data['limit']} backups on this computer",
-                     self.action("Back up now", self.back_up))
+            if "history_revision" not in data:
+                self.section("Update rustictl to manage protected backups.")
+                return
+            total = len(data["entries"])
+            manual = sum(r["kind"] == "manual" for r in data["entries"])
+            save = self.action("Back up now", self.back_up)
+            save.set_sensitive(manual < data["manual_limit"])
+            buttons = [save]
+            if total:
+                buttons.append(self.action("Clear history…", lambda: self.clear_history(data, manual), "flat"))
+            protected = f"{manual} of {data['manual_limit']}" if manual <= data["manual_limit"] else str(manual)
+            self.row(f"{automatic}  ·  {total} of {data['limit']} saved\n"
+                     f"Manual backups protected  ·  {protected}", *buttons)
+            if manual >= data["manual_limit"]:
+                self.add(label(f"Manual limit reached. Keep fewer than {data['manual_limit']} manual "
+                               "backups to save a new one.", "desk-note"))
             self.add(label("Appearance, controls, sound, motion and battery settings. "
                            "Commands, files and app activity stay out of these backups.", "desk-note"))
             # Show the most recent usable undo by default, even when the last
@@ -1998,6 +2038,28 @@ class Desk(Gtk.Application):
                                  lambda parent, row: self.show_settings(data, parent, row), initial)
 
         self.task(lambda: recovery_cli("list"), loaded)
+
+    def clear_history(self, data, manual):
+        total = len(data["entries"])
+        if manual and manual < total:
+            detail = (f"Choose “Keep manual” to remove {count_label(total - manual, 'automatic or undo backup')}. "
+                      f"Choose “Delete all” to also remove {count_label(manual, 'manual backup')}.")
+        else:
+            label_text = "manual backup" if manual else "automatic or undo backup"
+            detail = f"This deletes {count_label(total, label_text)}."
+        detail += "\n\nYou cannot undo deletion. Current settings and saved sessions stay as they are."
+        if data["automatic"]:
+            detail += " Automatic backups will continue."
+
+        def keep():
+            return remove_backups(data, "clear")
+
+        if not manual:
+            self.confirm_recovery("Clear settings history?", detail, "Clear history", keep)
+        else:
+            self.confirm_recovery("Clear settings history?", detail, "Delete all",
+                                  lambda: remove_backups(data, "clear", "--include-manual"),
+                                  alternative=("Keep manual", keep) if manual < total else None)
 
     def back_up(self):
         def save_now():
@@ -2010,7 +2072,7 @@ class Desk(Gtk.Application):
         self.go("Recovery")
 
     def recovery_work(self, worker):
-        if self.recovery_pending:
+        if self.recovery_pending or self.recovery_prompt:
             return
         self.recovery_pending = True
         self.note.set_label("Working…")
@@ -2037,21 +2099,28 @@ class Desk(Gtk.Application):
 
         threading.Thread(target=job, daemon=True).start()
 
-    def confirm_recovery(self, title, detail, action, worker):
-        if self.recovery_pending:
+    def confirm_recovery(self, title, detail, action, worker, alternative=None):
+        if self.recovery_pending or self.recovery_prompt:
             return
         token = self.generation
+        choices = [("Cancel", None)]
+        if alternative:
+            choices.append(alternative)
+        choices.append((action, worker))
         dialog = Gtk.AlertDialog(message=title, detail=detail, modal=True,
-                                 buttons=["Cancel", action], cancel_button=0, default_button=0)
+                                 buttons=[c[0] for c in choices], cancel_button=0, default_button=0)
 
         def decided(prompt, result):
+            self.recovery_prompt = False
             try:
-                if prompt.choose_finish(result) == 1 and self.generation == token:
-                    self.recovery_work(worker)
+                index = prompt.choose_finish(result)
+                if 0 < index < len(choices) and self.generation == token:
+                    self.recovery_work(choices[index][1])
             except GLib.Error:
                 pass
 
         dialog.choose(self.win, None, decided)
+        self.recovery_prompt = True
 
     @staticmethod
     def settings_caption(row):
@@ -2085,8 +2154,17 @@ class Desk(Gtk.Application):
         for key in RECOVERY_FIELDS:
             if key in data["current"] and key in row["values"]:
                 (changed if data["current"][key] != row["values"][key] else same).append(key)
-        parent.append(label(f"{len(changed)} changed  ·  Current → Saved" if changed
-                            else "These settings match the current values.", "desk-section"))
+        title = (f"{len(changed)} changed  ·  Current → Saved" if changed
+                 else "These settings match the current values.")
+
+        def forget():
+            detail = (f"{self.settings_caption(row)}  ·  {local_stamp(row['time'])}\n\n"
+                      "Only this backup will be deleted. This cannot be undone.")
+            self.confirm_recovery("Delete this backup?", detail, "Delete",
+                                  lambda: remove_backups(data, "forget", "--snapshot", row["id"]))
+
+        parent.append(append(box(True), label(title, "desk-section"),
+                             self.action("Delete backup…", forget, "flat")))
         for key in changed:
             before = setting_text(key, data["current"][key])
             after = setting_text(key, row["values"][key])
