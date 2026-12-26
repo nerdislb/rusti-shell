@@ -360,6 +360,9 @@ fn populate(form: &Row, c: &Config, draft: &Draft, recent: &RecentApps) {
     }
 }
 
+// Shared across both editors, including a popup closed during a save.
+static WRITING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn apply(
     runtime: Handle,
     tx: Sender<UiAction>,
@@ -403,10 +406,13 @@ fn load(
     body.append(&form);
     let (body, footer) = (body.downgrade(), footer.downgrade());
     glib::spawn_future_local(async move {
+        // Don't read the other editor's old snapshot while its Apply is pending.
+        let guard = WRITING.lock().await;
         let result = runtime
             .spawn_blocking(|| Snapshot::open(ConfigPaths::resolve().dir))
             .await
             .unwrap_or(Err("Could not load settings."));
+        drop(guard);
         let Some(parent) = footer.upgrade().filter(|_| status.parent().is_some()) else {
             return;
         };
@@ -434,7 +440,25 @@ fn load(
         status.set_text(message);
         let snapshot = RefCell::new(Some(snap));
         save.connect_clicked(move |button| {
-            let Some(snap) = snapshot.take() else { return };
+            let Some(snap) = snapshot.take() else {
+                if let (Some(b), Some(f)) = (body.upgrade(), footer.upgrade()) {
+                    load(
+                        &b,
+                        &f,
+                        runtime.clone(),
+                        tx.clone(),
+                        page.clone(),
+                        "Settings reloaded.",
+                    );
+                }
+                return;
+            };
+            let Ok(guard) = WRITING.try_lock() else {
+                snapshot.replace(Some(snap));
+                status.set_text("Settings busy. Try again.");
+                return;
+            };
+            let retry = button.downgrade();
             button.set_sensitive(false);
             form.set_sensitive(false);
             status.set_text("Saving…");
@@ -454,6 +478,7 @@ fn load(
             let page = page.clone();
             glib::spawn_future_local(async move {
                 let result = apply(runtime.clone(), tx.clone(), snap, changes).await;
+                drop(guard);
                 if status.parent().is_none() {
                     return;
                 }
@@ -466,6 +491,15 @@ fn load(
                     Err(err) => {
                         status.set_text(err);
                         status.add_css_class("cc-conflict");
+                        if let Some(retry) = retry.upgrade() {
+                            retry.remove_css_class("cc-apply");
+                            retry.add_css_class("cc-reload-draft");
+                            retry.set_label("Reload");
+                            retry.set_tooltip_text(Some(
+                                "Discard this draft and read the saved file",
+                            ));
+                            retry.set_sensitive(true);
+                        }
                     }
                 }
             });

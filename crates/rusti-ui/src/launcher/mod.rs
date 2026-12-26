@@ -153,6 +153,40 @@ impl Launcher {
             p.close()
         }
     }
+    pub(crate) fn refresh_projects(&self, config: &LauncherConfig) -> colors::Colors {
+        let rows = workspace::projects(config);
+        let colors = colors::collect(config, &rows);
+        let current = self.slot.borrow().clone();
+        if let Some(p) = current
+            && !p.activating.get()
+            && matches!(p.mode.get(), Mode::Projects | Mode::Apps)
+        {
+            let selected = p.selected();
+            if let Some(target @ Target::Project { .. }) = &selected
+                && !rows.iter().any(|row| &row.target == target)
+            {
+                // Don't silently replace the target under an imminent Enter.
+                p.close();
+            } else {
+                // Keep the app picker's project cache fresh even before
+                // the user starts typing a combined search.
+                let empty = rows.is_empty();
+                p.projects.replace(rows);
+                if p.mode.get() == Mode::Projects {
+                    p.message.set(if empty {
+                        "Add a workspace in Rusti Desk → Projects"
+                    } else {
+                        "No results"
+                    });
+                    p.filter(selected.as_ref());
+                } else {
+                    p.merge_results();
+                }
+            }
+        }
+        colors
+    }
+
     pub fn sync_workspaces(&self, conflicts: &BTreeSet<String>) {
         if *self.conflicts.borrow() == *conflicts {
             return;

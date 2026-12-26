@@ -520,3 +520,19 @@ async fn rotate_once_skips_corrupt_image_and_fails_fast_when_helper_missing() {
             .is_err()
     );
 }
+
+#[test]
+fn favorites_respect_busy_directory_and_release_after_error() {
+    let dir = tempfile::tempdir().expect("dir");
+    let state = dir.path().join("favorites.json");
+    let image = dir.path().join("new.png");
+    fs::write(&image, b"png-data").expect("image");
+    let guard = fs::File::open(dir.path()).expect("open");
+    guard.try_lock().expect("lock");
+    assert!(Favorites::toggle(&state, &image).is_err());
+    assert!(!state.exists());
+    guard.unlock().expect("unlock");
+    assert!(Favorites::toggle(&state, &image).expect("toggle"));
+    assert!(Favorites::toggle(&state, &dir.path().join("missing.jpg")).is_err());
+    guard.try_lock().expect("released");
+}

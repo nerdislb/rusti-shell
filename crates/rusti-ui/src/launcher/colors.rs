@@ -37,16 +37,44 @@ fn named(rows: &[Item]) -> impl Iterator<Item = (&str, &str)> {
         _ => None,
     })
 }
-pub(crate) fn choices(config: &LauncherConfig) -> Vec<(String, String)> {
-    named(&workspace::projects(config))
+pub(crate) fn choices(config: &LauncherConfig) -> (Vec<(String, String)>, BTreeSet<String>) {
+    let rows = workspace::projects(config);
+    let mut seen = BTreeSet::new();
+    let mut duplicates = BTreeSet::new();
+    for row in &rows {
+        if let Target::Project { workspace, .. } = &row.target
+            && !workspace.trim().is_empty()
+            && !workspace.chars().all(|c| c.is_ascii_digit())
+            && !seen.insert(workspace)
+        {
+            duplicates.insert(workspace.clone());
+        }
+    }
+    let choices = named(&rows)
         .map(|(key, name)| (key.to_owned(), name.to_owned()))
-        .collect()
+        .collect();
+    (choices, duplicates)
 }
 pub(crate) type Colors = BTreeMap<String, ProjectColor>;
-pub(crate) fn collect(config: &LauncherConfig) -> Colors {
-    named(&workspace::projects(config))
+pub(crate) fn collect(config: &LauncherConfig, rows: &[Item]) -> Colors {
+    named(rows)
         .map(|(key, _)| (key.to_owned(), resolve(config, key)))
         .collect()
+}
+
+/// Watch the file name, including Desk's atomic replacements. One refresh
+/// covers all outputs, even if a monitor appeared during the edit.
+pub(crate) fn monitor() -> Option<gtk4::gio::FileMonitor> {
+    let dir = super::folders::state_dir();
+    if !super::folders::check_directory(&dir, true) {
+        return None;
+    }
+    gtk4::gio::File::for_path(dir.join("desk-projects.json"))
+        .monitor_file(
+            gtk4::gio::FileMonitorFlags::NONE,
+            gtk4::gio::Cancellable::NONE,
+        )
+        .ok()
 }
 pub(super) fn project(
     config: &LauncherConfig,

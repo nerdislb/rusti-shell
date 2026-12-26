@@ -12,7 +12,7 @@ const WRITE: &str = "Could not save config.toml.";
 type Result<T> = std::result::Result<T, &'static str>;
 
 const READ: &str = "Use a regular, writable config.toml in your Rusti folder.";
-const STALE: &str = "File changed. Reopen Settings to load it.";
+const STALE: &str = "File changed. Reload discards this draft.";
 const LIMIT: u64 = 1024 * 1024;
 
 fn directory(dir: &Path) -> Result<File> {
@@ -152,6 +152,13 @@ impl Snapshot {
         // Serialize Rusti writers across popups. Pin the directory even if the
         // user's editor or dotfiles manager replaces the original path.
         self.dir.try_lock().map_err(|_| STALE)?;
+        let result = self.replace(&updated);
+        // A fork can keep this open file description alive beyond our drop.
+        let _ = self.dir.unlock();
+        result
+    }
+
+    fn replace(&self, updated: &str) -> Result<()> {
         let root = PathBuf::from(format!("/proc/self/fd/{}", self.dir.as_raw_fd()));
         let mut tmp = tempfile::NamedTempFile::new_in(&root).map_err(|_| WRITE)?;
         tmp.write_all(updated.as_bytes()).map_err(|_| WRITE)?;
@@ -164,6 +171,7 @@ impl Snapshot {
             return Err(STALE);
         }
         tmp.persist(root.join("config.toml")).map_err(|_| WRITE)?;
+        let _ = self.dir.sync_all();
         Ok(())
     }
 }
@@ -172,6 +180,18 @@ impl Snapshot {
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn save_releases_lock_even_with_a_shared_descriptor() {
+        let dir = tempfile::tempdir().expect("fixture");
+        fs::write(dir.path().join("config.toml"), "# initial").expect("seed");
+        let snap = Snapshot::open(dir.path().into()).expect("open");
+        let _held = snap.dir.try_clone().expect("duplicate");
+        snap.save(vec![width(38)]).expect("save");
+        File::open(dir.path())
+            .expect("dir")
+            .try_lock()
+            .expect("released");
+    }
     #[test]
     fn refuse_stale_edits_even_when_only_comments_changed() {
         let dir = tempfile::tempdir().expect("fixture");

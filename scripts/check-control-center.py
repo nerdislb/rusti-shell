@@ -27,7 +27,7 @@ DEVICES = ("displays", "history", "monitor")
 LINKS = [f"{name}-link" for name in (*PAGES, *DEVICES)]
 DETAILS = [f"{name}-page" for name in (*PAGES, *DEVICES)]
 # Backgrounds only: preserve the default theme's sizing and hit targets.
-EDITS = ["tile-down-0", "tile-remove-0", "reset-panel", "project-colors", "width-up", "icon_size-up", "apply", "profile-mist", "profile-custom", "profile-wallpaper"]
+EDITS = ["reload-draft", "tile-down-0", "tile-remove-0", "reset-panel", "project-colors", "width-up", "icon_size-up", "apply", "profile-mist", "profile-custom", "profile-wallpaper"]
 SESSION = ["logout", "restart", "duration-15"]
 MARKERS = [*EDITS, *SESSION, "dnd", "caffeine", "lid-awake", "timed", "awake-status", "lid-status", "desk", "confirm-banner", "app-group", "read-all", "dismiss-group", "conflict", "overview", "session", "back", "slider", "toggle", "media-title", "heading", *LINKS, *DETAILS]
 COLORS = {name: (235, (13 + 15 * i) % 256, (107 + 67 * i) % 256) for i, name in enumerate(MARKERS)}
@@ -133,7 +133,7 @@ def style():
     for name, color in COLORS.items():
         kind = "button" if name in [*EDITS, *LINKS, *SESSION, "back", "read-all", "dismiss-group"] else ""
         selector = f".rusti-control-center {kind}.cc-{name}.cc-{name}"
-        if name in ("apply", "reset-panel", "project-colors"):
+        if name in ("apply", "reload-draft", "reset-panel", "project-colors"):
             # Outrank Customize's checked and sensitive state without changing the layout.
             selector += f".cc-{name}.cc-{name}"
         if name in ("dnd", "caffeine", "lid-awake", "power-link"):
@@ -592,7 +592,7 @@ scale = 1.0
                 links = [boxes[f"{k}-link"] for k in DEVICES]
                 require(all(r - l >= image.width * .8 for l, _, r, _ in links) and
                         all(a[3] <= b[1] for a, b in zip(links, links[1:])), "expected three full-width rows")
-        if name == "settings-page" and target in EDITS and target != "apply":
+        if name == "settings-page" and target in EDITS and target not in ("apply", "reload-draft"):
             # The compact overview can leave a partially visible row above the footer.
             for _ in range(5):
                 box = boxes.get(target)
@@ -847,10 +847,11 @@ scale = 1.0
     page("customize-page", "apply")
     until(lambda: "conflict" in frame()[1], "visible panel conflict")
     require(config.read_bytes() == changed, "panel overwrote an external edit")
-    page("customize-page", "back")
-    config.write_bytes(before_panel)
-    page("overview", "customize-link")
+    page("customize-page", "reload-draft")
+    # Apply is insensitive on a clean draft. Make a change to verify the
+    # reloaded editor is usable and based on the external writer's version.
     page("customize-page", "tile-down-0")
+    until(lambda: "apply" in frame()[1] and "conflict" not in frame()[1], "reloaded customize editor")
     # The moved row must keep keyboard focus even though its buttons were rebuilt.
     time.sleep(.35)
     with keyboard(work, env, compositor, run) as key:
@@ -859,6 +860,7 @@ scale = 1.0
     def saved_controls():
         return tomllib.loads(config.read_text()).get("control_center", {}).get("tiles", [])
     until(lambda: saved_controls()[:3] == ["bluetooth", "quiet", "wifi"], "saved tile order")
+    require("# External panel edit" in config.read_text(), "lost external comment after reload")
     page("customize-page", "back")
     toggle(False)
     toggle(True)
@@ -881,8 +883,19 @@ scale = 1.0
     page("settings-page", "width-up")
     page("settings-page", "profile-mist")
     page("settings-page", "icon_size-up")
+    # Reject the entire live transition, even though the settings file saved.
+    stylesheet = cfg / "style.css"
+    good_style = stylesheet.read_bytes()
+    stylesheet.write_text(".rusti-bar { color: #notvalid; }")
     page("settings-page", "apply")
+    until(lambda: "conflict" in frame()[1], "rejected stylesheet shown in editor")
+    require("width = 38" in config.read_text() and ready(), "partial apply after invalid CSS")
+    require(json.loads(run(BIN / "rustictl", "status", "--json"))["last_error"], "missing CSS error")
+    stylesheet.write_bytes(good_style)
+    run(BIN / "rustictl", "reload")
     until(lambda: layers()["rusti-bar"]["exclusive_zone"] == 38, "live bar width")
+    require(not json.loads(run(BIN / "rustictl", "status", "--json"))["last_error"], "stale CSS error")
+    page("settings-page", "reload-draft")
     saved = config.read_text()
     require("width = 38" in saved and "icon_size = 20" in saved, "settings not saved")
     colors = cfg / "umbriel-colors.toml"
@@ -898,7 +911,7 @@ scale = 1.0
     until(lambda: "wallpaper_accents = true" in config.read_text(), "wallpaper re-enabled")
     require((cfg / "theme.toml").read_bytes() == (ROOT / "config/theme.toml").read_bytes(), "theme overwritten")
     saved = config.read_text()
-    print("Profiles: cancel, Mist, Custom, switch colors, Wallpaper and live export: OK")
+    print("Profiles: cancel, stylesheet recovery, Mist, Custom, switch colors, Wallpaper and live export: OK")
     page("settings-page", "back")
     page("overview", "settings-link")
     page("settings-page", "width-up")
@@ -907,6 +920,12 @@ scale = 1.0
     page("settings-page", "apply")
     until(lambda: "conflict" in frame()[1], "visible settings conflict")
     require(config.read_text() == external, "concurrent edit overwritten")
+    page("settings-page", "reload-draft")
+    page("settings-page", "width-up")
+    until(lambda: "apply" in frame()[1] and "conflict" not in frame()[1], "reloaded settings editor")
+    page("settings-page", "apply")
+    until(lambda: layers()["rusti-bar"]["exclusive_zone"] == 40, "saved settings after reload")
+    require("# concurrent edit" in config.read_text(), "lost external edit after reload")
     page("settings-page", "back")
     config.write_text(original)
     until(ready, "restored bar width")

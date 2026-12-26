@@ -313,13 +313,26 @@ async fn stream(argv: &[String], id: &str, generation: u64, tx: &Sender<Update>)
     child.wait().await.ok()?.success().then_some(())
 }
 
+fn stream_delay(previous: Duration, uptime: Duration) -> Duration {
+    if uptime >= Duration::from_secs(60) {
+        Duration::from_secs(5)
+    } else {
+        (previous * 2).clamp(Duration::from_secs(5), Duration::from_secs(300))
+    }
+}
+
 async fn produce(id: String, generation: u64, cfg: WidgetConfig, tx: Sender<Update>) {
+    let mut delay = Duration::ZERO;
     while !tx.is_closed() {
         if cfg.stream {
-            if stream(&cfg.command, &id, generation, &tx).await.is_none() {
-                tracing::warn!(widget = %id, "widget stream failed");
+            let started = tokio::time::Instant::now();
+            let result = stream(&cfg.command, &id, generation, &tx).await;
+            // A stream is expected to stay alive, even if it exits with status 0.
+            delay = stream_delay(delay, started.elapsed());
+            if result.is_none() {
+                tracing::warn!(widget = %id, retry_seconds = delay.as_secs(), "widget stream failed");
             }
-            sleep(Duration::from_secs(5)).await;
+            sleep(delay).await;
         } else {
             match timeout(Duration::from_secs(10), periodic(&cfg.command)).await {
                 Ok(Some(data)) => {
@@ -347,6 +360,16 @@ async fn produce(id: String, generation: u64, cfg: WidgetConfig, tx: Sender<Upda
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn short_lived_streams_back_off_and_reset_after_a_minute() {
+        let mut delay = Duration::ZERO;
+        for seconds in [5, 10, 20, 40, 80, 160, 300, 300] {
+            delay = stream_delay(delay, Duration::from_secs(1));
+            assert_eq!(delay.as_secs(), seconds);
+        }
+        assert_eq!(stream_delay(delay, Duration::from_secs(60)).as_secs(), 5);
+    }
+
     fn settings() -> Config {
         let mut cfg = Config::default();
         let id = String::from("inbox");

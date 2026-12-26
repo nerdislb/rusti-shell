@@ -802,17 +802,7 @@ impl ControlCenterInner {
         let n = &state.notifications;
         widgets.recent_apps.update(n);
         widgets.dnd_btn.set_sensitive(n.available);
-        sync_toggle(
-            &widgets.dnd_btn,
-            &widgets.dnd_sub,
-            n.available && n.dnd,
-            n.dnd_until,
-            if !n.available {
-                Some("Unavailable")
-            } else {
-                n.automatic_dnd.then_some("Auto")
-            },
-        );
+        widgets.sync_timers(state);
         widgets.dnd_btn.set_tooltip_text(Some(if !n.available {
             "Do Not Disturb unavailable"
         } else if n.automatic_dnd {
@@ -915,13 +905,6 @@ impl ControlCenterInner {
 
         // Reflect the held locks, including changes made outside the popup.
         let locks = state.inhibitors;
-        sync_toggle(
-            &widgets.caffeine_btn,
-            &widgets.caffeine_sub,
-            locks.caffeine,
-            locks.caffeine_until,
-            locks.caffeine_profile_only.then_some("On · App"),
-        );
         widgets
             .caffeine_btn
             .set_tooltip_text(Some(if locks.caffeine_profile_only {
@@ -1305,6 +1288,28 @@ pub struct ControlCenterPopup {
 }
 
 impl ControlCenterWidgets {
+    fn sync_timers(&self, state: &ServicesState) {
+        let n = &state.notifications;
+        let locks = state.inhibitors;
+        sync_toggle(
+            &self.dnd_btn,
+            &self.dnd_sub,
+            n.available && n.dnd,
+            n.dnd_until,
+            if !n.available {
+                Some("Unavailable")
+            } else {
+                n.automatic_dnd.then_some("Auto")
+            },
+        );
+        sync_toggle(
+            &self.caffeine_btn,
+            &self.caffeine_sub,
+            locks.caffeine,
+            locks.caffeine_until,
+            locks.caffeine_profile_only.then_some("On · App"),
+        );
+    }
     fn update_time(&self) {
         let now = Local::now();
         self.time.set_label(&now.format("%H:%M").to_string());
@@ -1312,9 +1317,10 @@ impl ControlCenterWidgets {
     }
 }
 impl ControlCenterPopup {
-    pub(crate) fn refresh_time(&self) {
+    pub(crate) fn refresh_time(&self, state: &ServicesState) {
         if let Some(w) = &self.inner.borrow().widgets {
             w.update_time();
+            w.sync_timers(state);
         }
     }
     // Only mirror real samples from an already expanded metrics group.
@@ -2517,6 +2523,11 @@ fn build_session_button(
     button
 }
 
+fn timer_label(end: Instant, now: Instant, local: chrono::DateTime<Local>) -> String {
+    let until = local + end.saturating_duration_since(now);
+    format!("Until {}", until.format("%H:%M"))
+}
+
 fn sync_toggle(
     button: &Button,
     label: &Label,
@@ -2526,10 +2537,9 @@ fn sync_toggle(
 ) {
     use gtk4::{AccessibleTristate, accessible::State};
     set_css_class_active(button, "active", active);
-    let timer = deadline.filter(|_| active).map(|end| {
-        let until = Local::now() + end.saturating_duration_since(Instant::now());
-        format!("Until {}", until.format("%H:%M"))
-    });
+    let timer = deadline
+        .filter(|_| active)
+        .map(|end| timer_label(end, Instant::now(), Local::now()));
     let text = timer
         .as_deref()
         .or(detail)
@@ -3552,6 +3562,25 @@ fn send_ui_action(tx: &async_channel::Sender<UiAction>, action: UiAction) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timers_follow_awake_duration_across_short_and_long_clock_jumps() {
+        let now = Instant::now();
+        let end = now + Duration::from_secs(900);
+        let wall = chrono::DateTime::parse_from_rfc3339("2026-01-10T09:00:00Z")
+            .expect("date")
+            .with_timezone(&Local);
+        for jump in [60, 3600, -3600] {
+            let after = wall + chrono::Duration::seconds(jump);
+            assert_eq!(
+                timer_label(end, now, after),
+                format!(
+                    "Until {}",
+                    (after + chrono::Duration::minutes(15)).format("%H:%M")
+                )
+            );
+        }
+    }
 
     #[test]
     fn test_take_and_run_drops_refmut_before_reentrant_callback() {

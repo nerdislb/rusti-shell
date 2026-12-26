@@ -90,7 +90,7 @@ fn commands(mode: Mode, brightness: Option<u8>, manual: &Overrides) -> Vec<Cmd> 
     };
     let mut result = Vec::new();
     if !manual.caffeine {
-        result.push(Cmd::SetCaffeine(awake));
+        result.push(Cmd::LaptopCaffeine(awake));
     }
     if !manual.lid {
         result.push(Cmd::SetLidAwake(awake));
@@ -322,7 +322,7 @@ mod tests {
         let generation = controller.policy.generation;
         controller.record(&Cmd::SetBrightness(60));
         controller.settle(generation, cfg, &services, &tx);
-        assert_eq!(rx.try_recv(), Ok(Cmd::SetCaffeine(false)));
+        assert_eq!(rx.try_recv(), Ok(Cmd::LaptopCaffeine(false)));
         assert_eq!(rx.try_recv(), Ok(Cmd::SetLidAwake(false)));
         assert_eq!(
             rx.try_recv(),
@@ -361,7 +361,7 @@ mod tests {
             &ServicesState::default(),
             &tx,
         );
-        assert_eq!(rx.try_recv(), Ok(Cmd::SetCaffeine(true)));
+        assert_eq!(rx.try_recv(), Ok(Cmd::LaptopCaffeine(true)));
         assert_eq!(rx.try_recv(), Ok(Cmd::SetLidAwake(true)));
     }
 
@@ -487,7 +487,7 @@ mod tests {
             &ServicesState::default(),
             &tx,
         );
-        assert_eq!(rx.try_recv(), Ok(Cmd::SetCaffeine(true)));
+        assert_eq!(rx.try_recv(), Ok(Cmd::LaptopCaffeine(true)));
         assert_eq!(rx.try_recv(), Ok(Cmd::SetLidAwake(true)));
     }
 
@@ -535,7 +535,7 @@ mod tests {
             &ServicesState::default(),
             &tx,
         );
-        assert_eq!(rx.try_recv(), Ok(Cmd::SetCaffeine(true)));
+        assert_eq!(rx.try_recv(), Ok(Cmd::LaptopCaffeine(true)));
     }
 
     #[test]
@@ -613,14 +613,14 @@ mod tests {
         assert_eq!(
             commands(Mode::Travel, Some(40), &overrides),
             vec![
-                Cmd::SetCaffeine(false),
+                Cmd::LaptopCaffeine(false),
                 Cmd::SetPowerProfile(PowerProfile::PowerSaver)
             ]
         );
         assert_eq!(
             commands(Mode::Desk, None, &Overrides::default()),
             vec![
-                Cmd::SetCaffeine(true),
+                Cmd::LaptopCaffeine(true),
                 Cmd::SetLidAwake(true),
                 Cmd::SetPowerProfile(PowerProfile::Balanced)
             ]

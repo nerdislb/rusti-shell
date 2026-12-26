@@ -540,3 +540,21 @@ fn dock_pins_enforce_bounds_reject_control_chars_and_clean_stale_offline_edits()
     );
     assert_eq!(mixed.pinned(), &["foot"]);
 }
+
+#[test]
+fn dock_pins_respect_busy_directory_and_reject_stale_writes() {
+    let (_apps, index) = fixture_index();
+    let dir = TempDir::new().expect("dir");
+    let file = dir.path().join("pins.json");
+    let mut store = DockPinStore::load(file.clone(), &[], &index);
+    let mut stale = store.clone();
+    let guard = fs::File::open(dir.path()).expect("open");
+    guard.try_lock().expect("lock");
+    assert!(store.pin("foot", &index).is_err());
+    assert!(!file.exists());
+    guard.unlock().expect("unlock");
+    assert!(store.pin("foot", &index).expect("pin"));
+    assert!(stale.pin("zed", &index).is_err());
+    assert!(stale.reset(&index).is_err());
+    assert_eq!(DockPinStore::load(file, &[], &index).pinned(), &["foot"]);
+}

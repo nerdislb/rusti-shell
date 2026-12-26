@@ -264,7 +264,7 @@ rustictl widget set inbox '{"visible":false}'
 
 Every update replaces the previous value. The pill starts hidden; show it with text, a themed icon name or an integer `percent` (0–100). `visible` defaults to true. Updates may also include a bounded, data-only `panel` object (`title`, optional `subtitle`, `state`, `warning`, and `sections` with `meters`) that opens in an anchored dashboard popup when clicked and no `on_click` command is configured. Use `.widget-inbox` and `.state-new` in CSS. Text is plain, single line, up to 256 UTF-8 bytes; the tooltip allows 1024 bytes. Use short labels: the bar ellipsizes long values. IDs and state names take 1–64 ASCII letters, digits, underscores or hyphens. Icon names also allow dots, up to 128 bytes; no file paths. Unknown fields, malformed objects and command fields in updates are rejected. Widget data is not persisted or included in status. Avoid passing secrets in CLI arguments.
 
-For automatic updates add `command = ["my-inbox", "--json"]` to the same table. By default one successful command produces one JSON object every 60 seconds (set `interval_secs` to 1–86400; 10-second execution limit). Use `stream = true` **instead** of an interval for one object per line. Streams restart five seconds after exit. Keep each object under 8192 bytes. Place and define each ID; at most 32 definitions are allowed. Monitors share a single producer. A reload retains values for unchanged definitions, and drops removed or changed producers. A push and command can target the same ID: the latest delivered value wins.
+For automatic updates add `command = ["my-inbox", "--json"]` to the same table. By default one successful command produces one JSON object every 60 seconds (set `interval_secs` to 1–86400; 10-second execution limit). Use `stream = true` **instead** of an interval for one object per line. After a stream exits, Rusti waits five seconds before restarting it. For repeated runs shorter than a minute the delay doubles up to five minutes. A run lasting at least a minute resets the delay to five seconds. Keep each object under 8192 bytes. Place and define each ID; at most 32 definitions are allowed. Monitors share a single producer. A reload retains values for unchanged definitions, and drops removed or changed producers. A push and command can target the same ID: the latest delivered value wins.
 
 Only use trusted foreground programs. Argument arrays are executed as given, without shell expansion, not as a sandbox. Keep actions short (30-second limit, one at a time per ID). Avoid helpers that fork into the background; the daemon supervises direct children only.
 
@@ -347,8 +347,10 @@ entries, run `rustictl reload` to refresh the index.
   end time survives closing the panel. Restarting Rusti clears it. Timers
   measure awake time. Time asleep does not count towards the duration.
   After waking, the end time shown in the panel moves accordingly.
-  Another toggle cancels the timer. Automatic laptop
-  profiles can replace Caffeine. Fullscreen DND can still apply when manual DND expires.
+  Another toggle cancels the timer. While a Caffeine timer is running,
+  automatic Desk and Travel transitions leave it alone. Rusti does not
+  replay skipped transitions at expiry. An active app profile may still keep
+  the screen awake independently. Fullscreen DND can still apply when manual DND expires.
 - **Lock**, **Sleep**, **Log Out**, **Restart** and **Power Off** are under
   **Session and devices**. For the last three, click the same button again after half a
   second and within four seconds. Closing the panel cancels confirmation.
@@ -364,7 +366,7 @@ tile list, including any custom timers. Back discards the draft. **Apply**
 saves both tabs and updates the panel without a restart. Press Tab to
 reach a move arrow and Space to move the same tile repeatedly. If another
 editor changes the file, the panel keeps the draft visible and refuses to
-overwrite the file. Go back and reopen the editor to load the new version.
+overwrite the file. Choose **Reload** to discard that draft and read the new version.
 
 For a personal shortcut, enter a name under **New timer**, choose Focus,
 Quiet or Caffeine and a duration of 1–1440 minutes, then select **Add**
@@ -398,8 +400,11 @@ receive no stripe. Rusti considers all monitors. If two live workspaces
 share a project name, opening that project or restoring one of its apps
 by name is blocked until the conflict is resolved. **Auto** assigns a stable color derived from the name.
 Choose lavender, sky, mint, amber, rose or coral to override it, or **Off**
-to hide it. Workspace alerts take priority. After editing Desk projects,
-reopen the launcher and run `rustictl reload` to refresh bar assignments.
+to hide it. Workspace alerts take priority. Desk edits refresh the bars
+and the open project list together. If the selected project disappears or
+changes, the launcher closes to prevent opening a different target.
+Customize lists duplicate workspace assignments when you open it. If file
+monitoring is unavailable, run `rustictl reload`.
 A saved color follows the workspace name if it is reused.
 
 ### Rusti Settings
@@ -425,8 +430,11 @@ unapplied changes. The editor uses the existing `config.toml` (up to 1 MiB),
 not a separate store. The file and its directory must be user-owned, writable
 and not writable by others. Symlinks and multiply linked files are refused.
 Rusti validates the result and rechecks the original contents immediately
-before replacing the file (mode `0600`). If the file changed, reopen Settings
-and review the new values. Avoid saving in another editor at the same instant.
+before replacing the file (mode `0600`). If the file changed, review the
+draft before choosing **Reload** to read the new values. If the stylesheet
+is invalid, Rusti keeps the previous live settings and colors together.
+Repair the stylesheet and reload to apply the saved file. Explicit reloads
+also scan application entries in the background.
 
 ## Wi-Fi and Bluetooth
 

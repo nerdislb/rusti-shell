@@ -604,7 +604,7 @@ impl BarWindow {
             },
             output_name,
             bar_config: config.bar.clone(),
-            project_colors: crate::launcher::colors::collect(&config.launcher),
+            project_colors: Default::default(),
             dock_config: config.dock.clone(),
             audio_step_percent: config.services.audio_step_percent,
             action_tx,
@@ -660,6 +660,13 @@ impl BarWindow {
         any_metrics_visible(&self.bar_config, &expanded)
     }
 
+    pub(crate) fn set_project_colors(&mut self, colors: &crate::launcher::colors::Colors) {
+        if self.project_colors != *colors {
+            self.project_colors.clone_from(colors);
+            self.last_workspaces = None;
+        }
+    }
+
     /// Updates the output name if the compositor advertises `connector` asynchronously.
     pub fn set_output_name(&mut self, output_name: String) {
         if self.output_name != output_name {
@@ -690,7 +697,6 @@ impl BarWindow {
             &config.bar.groups,
         );
         self.bar_config = config.bar.clone();
-        self.project_colors = crate::launcher::colors::collect(&config.launcher);
         self.dock_config = config.dock.clone();
         self.audio_step_percent = config.services.audio_step_percent;
         self.icon_cache.clear();

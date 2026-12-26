@@ -243,6 +243,21 @@ impl<B: InhibitBackend> InhibitorManager<B> {
         Ok(())
     }
 
+    /// Apply a settled laptop transition once. A manual timer takes precedence
+    /// for its entire lifetime, including when a dock reconnects. An app's
+    /// independent hold also survives the transition to battery power.
+    pub async fn laptop_caffeine(&mut self, desk: bool) -> Result<bool, String> {
+        if self.caffeine_until.is_none() {
+            if desk {
+                self.acquire_idle().await?;
+            } else if !self.profile {
+                self.caffeine_fd = None;
+            }
+            self.manual = desk;
+        }
+        Ok(self.caffeine_fd.is_some())
+    }
+
     /// Renew without briefly releasing a held lock. Failed acquisition never arms a timer.
     pub async fn set_caffeine(
         &mut self,

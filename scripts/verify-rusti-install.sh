@@ -2,6 +2,7 @@
 # Read-only verifier for a staged rusti installation, checking both installed
 # release files/symlinks and the running rustid executable in /proc.
 set -euo pipefail
+export LC_ALL=C
 
 usage() {
     cat <<'EOF'
@@ -12,6 +13,8 @@ PATH symlinks, rustictl --version) and the running rustid executable
 (/proc/<pid>/exe path, deletion state, SHA-256 digest, and optional doctor).
 
 Options:
+  --desktop-pair            Verify only rusti-stage's rustid + rustictl pair
+                            (defaults: /usr/local/lib/rusti/desktop and /usr/local/bin)
   --root DIR                Install root (default: $HOME/.local/opt/rusti)
   --bin-dir DIR             PATH bin dir (default: $HOME/.local/bin)
   --expected-release NAME   Require current symlink to point to releases/NAME
@@ -33,11 +36,16 @@ bin_dir=""
 expected_release=""
 target_pid=""
 offline=0
+desktop_pair=0
 run_doctor=1
 socket_path=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --desktop-pair)
+            desktop_pair=1
+            shift
+            ;;
         --root)
             [[ $# -ge 2 && -n $2 ]] || fail "--root requires a non-empty directory argument"
             root=$2
@@ -80,6 +88,11 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if (( desktop_pair )); then
+    root=${root:-/usr/local/lib/rusti/desktop}
+    bin_dir=${bin_dir:-/usr/local/bin}
+fi
 
 if [[ -z $root ]]; then
     if [[ -n ${RUSTI_INSTALL_ROOT:-} ]]; then
@@ -143,7 +156,16 @@ fi
 
 # 2. Verify staged binaries and SHA256SUMS manifest inside the active release.
 files=(rustid rustictl)
+if (( desktop_pair )); then
+    [[ $active_release =~ ^[0-9][a-zA-Z0-9._-]{0,62}$ ]] || fail "invalid desktop release name"
+    printf 'Checking desktop pair only. Session helpers are outside this release.\n'
+fi
 for helper in rusti-session rusti-session-action; do
+    if (( desktop_pair )); then
+        [[ ! -e $resolved_current/$helper && ! -L $resolved_current/$helper ]] ||
+            fail "session helper in a desktop pair release"
+        continue
+    fi
     if [[ -e $resolved_current/$helper || -L $resolved_current/$helper ||
           -e $bin_dir/$helper || -L $bin_dir/$helper ]]; then
         files+=(rusti-session rusti-session-action)

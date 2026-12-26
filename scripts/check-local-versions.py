@@ -4,6 +4,7 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import shlex
 import subprocess as sp
 import tempfile
 import unittest
@@ -57,6 +58,41 @@ class Versions(unittest.TestCase):
         data = json.loads(self.call("status", "--json"))
         self.assertIsNone(data["running"])
         return data["selected"], data["previous"]
+
+    def test_stage_select_and_verify_desktop_pair(self):
+        stage = SOURCE.with_name("rusti-stage").read_text()
+        prefix = "root=/usr/local/lib/rusti/desktop"
+        self.assertEqual(stage.count(prefix), 1)
+        self.assertEqual(stage.count("$EUID = 0"), 1)
+        stage = stage.replace(prefix, "root=" + shlex.quote(str(self.root)))
+        stage = stage.replace("$EUID = 0", f"$EUID = {os.geteuid()}")
+        build, bins = self.root / "build", self.root / "bin"
+        build.mkdir()
+        bins.mkdir()
+        name = "0.3.0-beta.1-desktop"
+        for binary in ("rustid", "rustictl"):
+            exe = build / binary
+            exe.write_text("#!/bin/sh\necho fixture\n")
+            exe.chmod(0o755)
+            (bins / binary).symlink_to(self.link / binary)
+        (bins / "rusti-session").write_text("separate helper")
+        sp.run(["/bin/bash", "-c", stage, "stage-copy", name, build], check=True, timeout=5)
+        self.assertEqual(self.state(), (A, None))
+        self.call("select", name)
+        cmd = ["/bin/bash", SOURCE.with_name("verify-rusti-install.sh"), "--offline",
+               "--root", self.root, "--bin-dir", bins, "--expected-release", name]
+
+        def verify(*args):
+            return sp.run(cmd + list(args), capture_output=True, timeout=5, text=True)
+
+        self.assertNotEqual(verify().returncode, 0)  # strict session layout
+        checked = verify("--desktop-pair")
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertIn("desktop pair only", checked.stdout)
+        (self.link / "rustid").write_text("changed")
+        self.assertIn("SHA256SUMS verification failed", verify("--desktop-pair").stderr)
+        (self.link / "rusti-session").write_text("mixed layout")
+        self.assertIn("session helper in a desktop pair", verify("--desktop-pair").stderr)
 
     def test_roundtrip(self):
         self.assertEqual(self.state(), (A, None))

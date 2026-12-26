@@ -8,6 +8,27 @@ Umbriel configuration untouched. Have a working local recovery console.
 Read the [login prerequisites](../session/README.md) and [seat tests](real-seat-validation.md)
 first. No snippet registers or starts a desktop.
 
+## Checking an existing desktop installation
+
+The rehearsal below stages four files together. For an existing system
+installation made with `rusti-stage`, use the separate read-only check
+`bash scripts/verify-rusti-install.sh --desktop-pair` as the logged-in user.
+Add `--offline` to check just the installed files before login. This mode
+defaults to `/usr/local/lib/rusti/desktop` and `/usr/local/bin`. It verifies
+the two-entry manifest, links and release name used by `rusti-version`.
+It excludes separately installed session helpers and Desk. A session helper
+inside a pair release is an error. Without this flag the rehearsal still
+requires both helpers in the manifest whenever either helper is present.
+
+Selecting a pair immediately changes the CLI. The running daemon keeps its
+existing executable until restarted. The full check reports this mismatch.
+Selection does not roll back configuration or Desk. Desk backs up the
+configuration before requesting a rollback. When using the administrator
+command directly, make a private backup first. Review new keys against the
+target build before selecting it. Older builds may ignore them or fall back
+to defaults on startup, including enabling previews. A valid checksum
+does not establish configuration compatibility.
+
 ## 1. Stage a release
 
 Use Bash, GNU coreutils, cmp, awk, jq and the repository build dependencies.

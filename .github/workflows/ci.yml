@@ -10,6 +10,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  calendar:
+    # rusti-icloud uses ICalGLib 4.0, independent of the Ubuntu GTK job.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install calendar dependencies in Arch Linux
+        run: |
+          docker build -t rusti-calendar - <<'EOF'
+          FROM docker.io/library/archlinux:base@sha256:ff915a70e9b20e35d4bd0b596df4d5955ad252c3df03b9fcc8f71890ea5ae334
+          RUN pacman -Syu --noconfirm --needed --noprogressbar python-gobject python-defusedxml libical tzdata
+          EOF
+      - name: Offline calendar fixtures
+        run: |
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            --volume "$PWD/scripts:/fixtures:ro" rusti-calendar /usr/bin/python3 -I /fixtures/check-icloud.py
   checks:
     runs-on: ubuntu-26.04
     timeout-minutes: 25

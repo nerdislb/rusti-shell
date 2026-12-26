@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise Ink on two isolated Sway headless outputs. Requires sway, swaymsg,
-dbus-daemon, notify-send and release binaries. No host sockets are inherited.
+dbus-daemon, notify-send, grim and release binaries. No host sockets are inherited.
 """
 import json
 import os
@@ -17,7 +17,7 @@ root = Path(__file__).resolve().parents[1]
 VirtualPointer = runpy.run_path(str(root / 'scripts/check-geometry-motion.py'))['VirtualPointer']
 if not __debug__:
     raise RuntimeError("Run without -O")
-for dependency in ("sway", "swaymsg", "dbus-daemon", "notify-send"):
+for dependency in ("sway", "swaymsg", "dbus-daemon", "notify-send", "grim"):
     if not shutil.which(dependency):
         raise SystemExit(f"Docking test requires {dependency} on PATH.")
 
@@ -148,6 +148,59 @@ with tempfile.TemporaryDirectory(prefix='dock-') as tmp:
                 assert (t / 'rustid.log').read_text().count('.get_popup(') > before, button
                 ptr.click(2000, 500)
                 time.sleep(.4)
+            def workspace_rows(named=True):
+                items = [dict(id=str(n)*32, name=f'Demo{n}', named=named, index=n, output=f'HEADLESS-{n}') for n in (1, 2)]
+                stream.sendall((json.dumps(dict(event="workspaces", data=items))+"\n").encode())
+            def color_pixels():
+                time.sleep(.65)
+                pixels=[]
+                for n in (1, 2):
+                    data = sp.check_output(['grim', '-o', 'HEADLESS-'+str(n), '-t', 'ppm', '-'], env=env, timeout=5)
+                    pixels.append(data.count(bytes.fromhex('61d8b1')))
+                return pixels
+            state = t/'.local/state/rusti'
+            state.mkdir(parents=True, mode=0o700, exist_ok=True)
+            data = state/'desk-projects.json'
+            def projects(names):
+                replacement = state/'new.json'
+                replacement.write_text(json.dumps([[name, tmp, ['Terminal']] for name in names]))
+                replacement.chmod(0o600)
+                replacement.replace(data)
+            cfg.write_text(cfg.read_text()+'\n[launcher.project_colors]\nDemo1="mint"\nDemo2="mint"\n')
+            ctl('reload')
+            workspace_rows()
+            assert color_pixels()==[0,0]
+            check([1], None, 'output HEADLESS-2 disable')
+            projects(['Demo1','Demo2'])
+            time.sleep(.5)
+            check([1, 2], None, 'output HEADLESS-2 enable')
+            both = color_pixels()
+            assert min(both)>0, both
+            projects(['Demo1','Demo2','Demo2'])
+            assert color_pixels()==[both[0],0]
+            projects(['Demo1','Demo2'])
+            assert color_pixels()==both
+            workspace_rows(False)
+            assert color_pixels()==[0,0]
+            workspace_rows()
+            assert color_pixels()==both
+            # A new row appears in an open launcher without disturbing
+            # the selection. Removing the selected project must dismiss it.
+            projects(['Demo1'])
+            just_one = color_pixels()
+            ctl('toggle', 'launcher', '--mode', 'projects')
+            opened = color_pixels()
+            assert 'launcher: projects' in ctl('status') and sum(opened)>sum(just_one), opened
+            projects(['Demo1','Demo2'])
+            refreshed = color_pixels()
+            assert sum(refreshed)-sum(opened)>both[1], (refreshed, opened)
+            projects(['Demo2'])
+            assert color_pixels()==[0,both[1]]
+            assert 'launcher: closed' in ctl('status')
+            data.unlink()
+            assert color_pixels()==[0,0]
+            print('Open launcher color refresh and removal of selected project OK')
+            print('Desk project colors, duplicate, unnamed, restore and delete across outputs OK')
             print("Widget on A closed by dock menu and window picker on B OK")
         ptr.close()
         ctl('quit')

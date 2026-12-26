@@ -505,6 +505,7 @@ pub enum ServiceCommand {
     },
     ToggleCaffeine,
     SetCaffeine(bool),
+    LaptopCaffeine(bool),
     CaffeineFor(Duration),
     ToggleLidAwake,
     SetLidAwake(bool),
@@ -1335,18 +1336,20 @@ async fn run_command_loop(ctx: CommandLoopContext, mut shutdown: watch::Receiver
                             );
                         }
                     }
-                    ServiceCommand::ToggleCaffeine | ServiceCommand::SetCaffeine(_) | ServiceCommand::CaffeineFor(_) => {
+                    ServiceCommand::ToggleCaffeine | ServiceCommand::LaptopCaffeine(_) | ServiceCommand::SetCaffeine(_) | ServiceCommand::CaffeineFor(_) => {
                         if let Some(mgr) = inhibitors.as_mut() {
-                            let (enabled, duration) = match cmd {
-                                ServiceCommand::SetCaffeine(value) => (value, None),
-                                ServiceCommand::CaffeineFor(duration) => (true, Some(duration)),
-                                _ => (!mgr.state().caffeine, None),
+                            let apply = async {
+                                match cmd {
+                                    ServiceCommand::LaptopCaffeine(desk) => mgr.laptop_caffeine(desk).await,
+                                    ServiceCommand::SetCaffeine(value) => mgr.set_caffeine(value, None).await,
+                                    ServiceCommand::CaffeineFor(duration) => mgr.set_caffeine(true, Some(duration)).await,
+                                    _ => mgr.toggle_caffeine().await,
+                                }
                             };
-
                             match run_cancellable_timeout(
                                 &mut shutdown,
                                 DBUS_METHOD_TIMEOUT,
-                                mgr.set_caffeine(enabled, duration),
+                                apply,
                             )
                             .await
                             {

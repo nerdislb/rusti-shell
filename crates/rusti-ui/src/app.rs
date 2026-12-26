@@ -72,10 +72,12 @@ struct DaemonState {
     config_store: ConfigStore,
     active_theme: ActiveThemeState,
     active_theme_explicit: bool,
-    theme_transition: Rc<AsyncMutex<()>>,
+    config_transition: Rc<AsyncMutex<()>>,
     style_manager: StyleManager,
     css_provider: CssProvider,
-    desktop_index: DesktopIndex,
+    desktop_index: std::sync::Arc<DesktopIndex>,
+    project_colors: crate::launcher::colors::Colors,
+    project_monitor: Option<gio::FileMonitor>,
     dock_pins: DockPinStore,
     compositor: CompositorState,
     overview: crate::overview::Controller,
@@ -304,49 +306,20 @@ impl DaemonState {
         self.bars.first().map(|(monitor, _)| monitor.clone())
     }
 
+    fn refresh_projects(&mut self) {
+        self.project_colors = self
+            .launcher
+            .refresh_projects(&self.config_store.config().launcher);
+        for (_, bar) in &mut self.bars {
+            bar.set_project_colors(&self.project_colors);
+            bar.update_compositor(&self.compositor, &self.desktop_index);
+        }
+    }
+
     fn effective_config(&self) -> rusti_core::config::Config {
         let mut config = self.config_store.config().clone();
         config.dock.pinned = self.dock_pins.pinned().to_vec();
         config
-    }
-
-    fn apply_dock_action(&mut self, action: DockAction) {
-        self.dock_menu.close();
-        let outcome = match action {
-            DockAction::FocusWindow { .. } => Ok(false),
-            DockAction::Pin { app_id } => self.dock_pins.pin(&app_id, &self.desktop_index),
-            DockAction::Unpin { app_id } => self.dock_pins.unpin(&app_id, &self.desktop_index),
-            DockAction::MovePinned {
-                app_id,
-                target_index,
-            } => self
-                .dock_pins
-                .move_pinned(&app_id, target_index, &self.desktop_index),
-            DockAction::ShiftPinned { app_id, delta } => {
-                self.dock_pins
-                    .shift_pinned(&app_id, delta, &self.desktop_index)
-            }
-            DockAction::ResetPinned => self.dock_pins.reset(&self.desktop_index),
-        };
-
-        match outcome {
-            Ok(true) => {
-                let pinned = self.dock_pins.pinned().to_vec();
-                let DaemonState {
-                    bars,
-                    compositor,
-                    desktop_index,
-                    ..
-                } = self;
-                for (_, bar) in bars.iter_mut() {
-                    bar.set_pinned_apps(pinned.clone(), compositor, desktop_index);
-                }
-            }
-            Ok(false) => {}
-            Err(err) => {
-                tracing::warn!(error = %err, "dock pin update failed");
-            }
-        }
     }
 
     fn close_backdrop_popups(&self) {
@@ -541,7 +514,11 @@ impl DaemonState {
         self.calendar.toggle(Some(monitor));
     }
 
-    fn reload_all(&mut self, explicit: bool) -> Result<Option<(PathBuf, ThemeConfig)>, String> {
+    fn reload_all(
+        &mut self,
+        index: Option<DesktopIndex>,
+    ) -> Result<Option<(PathBuf, ThemeConfig)>, String> {
+        let explicit = index.is_some();
         if explicit {
             if let Err(error) = self.reload_profiles() {
                 tracing::warn!(
@@ -554,6 +531,8 @@ impl DaemonState {
         let prev_profile = self.config_store.config().appearance.profile;
         let prev_wallpaper_accents = self.config_store.config().launcher.wallpaper_accents;
         let prev_effective = self.active_theme.effective().clone();
+        // Keep the entire previously active pair until GTK accepts the new CSS.
+        let previous = self.config_store.clone();
         let config_changed = self.config_store.reload().map_err(|err| err.to_string())?;
         let next_wallpaper_accents = self.config_store.config().launcher.wallpaper_accents;
         let turned_off = prev_wallpaper_accents && !next_wallpaper_accents;
@@ -574,10 +553,7 @@ impl DaemonState {
         let style_changed = match style_result {
             Ok(changed) => changed,
             Err(err) => {
-                if config_changed {
-                    self.apply_updated_config_and_css();
-                    self.config_reloads = self.config_reloads.saturating_add(1);
-                }
+                self.config_store = previous;
                 return Err(err);
             }
         };
@@ -590,8 +566,8 @@ impl DaemonState {
 
         let mut pending_export = None;
         if config_changed || style_changed || explicit || theme_changed {
-            if config_changed || explicit {
-                self.desktop_index = DesktopIndex::scan_dirs(&DesktopIndex::default_xdg_dirs());
+            if let Some(index) = index {
+                self.desktop_index = index.into();
             }
             self.apply_updated_config_and_css();
             self.config_reloads = self.config_reloads.saturating_add(1);
@@ -636,6 +612,7 @@ impl DaemonState {
         let bar_width = config.bar.clamped_width() + crate::bar::inset(&config) as u32;
         let max_vol = config.services.max_volume_percent;
         self.calendar.reminders.configure_calendar(&config.calendar);
+        self.project_colors = self.launcher.refresh_projects(&config.launcher);
         self.widgets.sync(&config);
         self.agents.sync(&config.agents);
         self.notification_client
@@ -654,6 +631,7 @@ impl DaemonState {
             } = self;
 
             for (_, bar) in bars.iter_mut() {
+                bar.set_project_colors(&self.project_colors);
                 bar.rebuild(&config, compositor, desktop_index);
                 bar.bind_calendar(&self.calendar.reminders);
                 bar.update_widgets(&self.widgets, None);
@@ -998,15 +976,17 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
     let state = Rc::new(RefCell::new(DaemonState {
         widgets,
         agents,
+        project_monitor: crate::launcher::colors::monitor(),
+        project_colors: launcher.refresh_projects(&config_store.config().launcher),
         launcher,
         started_at: Instant::now(),
         config_store,
         active_theme,
         active_theme_explicit: false,
-        theme_transition: Rc::new(AsyncMutex::new(())),
+        config_transition: Rc::new(AsyncMutex::new(())),
         style_manager,
         css_provider,
-        desktop_index,
+        desktop_index: desktop_index.into(),
         dock_pins,
         compositor: CompositorState::new(),
         overview,
@@ -1039,6 +1019,26 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
         wallpaper_rotation_task: None,
         _hold_guard: hold_guard,
     }));
+
+    if let Some(monitor) = &state.borrow().project_monitor {
+        let weak = Rc::downgrade(&state);
+        let pending = Rc::new(std::cell::Cell::new(false));
+        monitor.connect_changed(move |_, _, _, _| {
+            if pending.replace(true) {
+                return;
+            }
+            let weak = weak.clone();
+            let pending = pending.clone();
+            glib::timeout_add_local_once(Duration::from_millis(80), move || {
+                pending.set(false);
+                if let Some(state) = weak.upgrade() {
+                    state.borrow_mut().refresh_projects();
+                }
+            });
+        });
+    } else {
+        tracing::warn!("Desk project monitoring unavailable, use rustictl reload");
+    }
 
     {
         let weak = Rc::downgrade(&state);
@@ -1297,9 +1297,47 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                     }
                 }
                 UiAction::Dock(dock_action) => {
-                    state_for_ui_actions
-                        .borrow_mut()
-                        .apply_dock_action(dock_action);
+                    state_for_ui_actions.borrow().dock_menu.close();
+                    spawn_config_transition(&state_for_ui_actions, async move |state| {
+                        let (runtime, mut pins, index) = {
+                            let st = state.borrow();
+                            (
+                                st.runtime.clone(),
+                                st.dock_pins.clone(),
+                                st.desktop_index.clone(),
+                            )
+                        };
+                        let result = runtime
+                            .spawn_blocking(move || {
+                                pins.apply(dock_action, &index)
+                                    .map(|changed| (pins, changed))
+                            })
+                            .await;
+                        match result {
+                            Ok(Ok((pins, changed))) => {
+                                let mut st = state.borrow_mut();
+                                st.dock_pins = pins;
+                                if changed {
+                                    let pinned = st.dock_pins.pinned().to_vec();
+                                    let DaemonState {
+                                        bars,
+                                        compositor,
+                                        desktop_index,
+                                        ..
+                                    } = &mut *st;
+                                    for (_, bar) in bars.iter_mut() {
+                                        bar.set_pinned_apps(
+                                            pinned.clone(),
+                                            compositor,
+                                            desktop_index,
+                                        );
+                                    }
+                                }
+                            }
+                            Ok(Err(err)) => tracing::warn!(error = %err, "dock pin update failed"),
+                            Err(err) => tracing::warn!(error = %err, "dock pin worker failed"),
+                        }
+                    });
                 }
                 UiAction::WallpaperApplied(path) => {
                     {
@@ -1429,12 +1467,6 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                 );
                 reschedule_clock_tick(Rc::clone(&state_for_services));
                 let st = state_for_services.borrow();
-                // Reproject monotonic timers to local end times after suspend.
-                st.sync_focus_display();
-                st.control_center.update_services(
-                    &st.services,
-                    st.config_store.config().services.max_volume_percent,
-                );
                 let _ = st.send_service_command(ServiceCommand::RefreshChargeLimit);
                 continue;
             }
@@ -1722,7 +1754,7 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                     let _ = reply_tx.send(response);
                 }
                 ControlRequest::ExportTheme => {
-                    spawn_theme_transition(&state_for_control, async move |state| {
+                    spawn_config_transition(&state_for_control, async move |state| {
                         let (runtime, dir, theme) = {
                             let st = state.borrow();
                             if let Some(err) = st.combined_last_error() {
@@ -1816,13 +1848,13 @@ fn sanitize_theme_export_error(err: &str) -> String {
     }
 }
 
-// Only theme operations wait for this FIFO lock. Take snapshots inside the
+// Serialize config, theme and dock changes in FIFO order. Take snapshots inside the
 // transition and keep the lock through the worker write and GTK commit.
-fn spawn_theme_transition(
+fn spawn_config_transition(
     state: &Rc<RefCell<DaemonState>>,
     run: impl AsyncFnOnce(Rc<RefCell<DaemonState>>) + 'static,
 ) {
-    let lock = Rc::clone(&state.borrow().theme_transition);
+    let lock = Rc::clone(&state.borrow().config_transition);
     let state = Rc::clone(state);
     glib::MainContext::default().spawn_local(async move {
         let _guard = lock.lock().await;
@@ -1850,8 +1882,25 @@ fn spawn_reload(
     explicit: bool,
     reply_tx: Option<oneshot::Sender<ControlResponse>>,
 ) {
-    spawn_theme_transition(state, async move |state| {
-        let reload = state.borrow_mut().reload_all(explicit);
+    spawn_config_transition(state, async move |state| {
+        // Settings edits never change XDG application directories. Only an
+        // explicit reload requests a fresh index. GTK remains responsive.
+        let index = if explicit {
+            let runtime = state.borrow().runtime.clone();
+            let Ok(index) = runtime
+                .spawn_blocking(|| DesktopIndex::scan_dirs(&DesktopIndex::default_xdg_dirs()))
+                .await
+            else {
+                if let Some(tx) = reply_tx {
+                    let _ = tx.send(ControlResponse::Err("Application scan failed".into()));
+                }
+                return;
+            };
+            Some(index)
+        } else {
+            None
+        };
+        let reload = state.borrow_mut().reload_all(index);
         sync_wallpaper_rotation(&state);
         let response = match reload {
             Ok(Some((dir, theme))) => {
@@ -1882,7 +1931,7 @@ fn spawn_wallpaper_accent_update(
     explicit_export: Option<bool>,
     reply_tx: Option<oneshot::Sender<ControlResponse>>,
 ) {
-    spawn_theme_transition(state, async move |state| {
+    spawn_config_transition(state, async move |state| {
         let is_explicit = explicit_export.is_some();
         let (runtime, dir, export_needed) = {
             let st = state.borrow();
@@ -2160,7 +2209,7 @@ fn spawn_restore_fixed_theme(
     export: bool,
     reply_tx: oneshot::Sender<ControlResponse>,
 ) {
-    spawn_theme_transition(state, async move |state| {
+    spawn_config_transition(state, async move |state| {
         let (runtime, dir, fixed_theme, export_needed) = {
             let mut st = state.borrow_mut();
             let fixed = st.active_theme.fixed().clone();
@@ -2548,6 +2597,7 @@ fn sync_monitors(state: &Rc<RefCell<DaemonState>>, app: &Application, monitors: 
         let output_name = monitor_output_name(&monitor, slot_idx);
         tracing::info!(output = %output_name, "creating left bar for monitor");
         let mut bar = BarWindow::new(app, &monitor, output_name, &config, ui_action_tx.clone());
+        bar.set_project_colors(&st.project_colors);
         bar.previews = Rc::clone(&st.dock_menu.previews);
         bar.bind_calendar(&st.calendar.reminders);
         bar.update_compositor(&st.compositor, &st.desktop_index);
@@ -2614,7 +2664,9 @@ fn reschedule_clock_tick(state: Rc<RefCell<DaemonState>>) {
         for (_, bar) in &st.bars {
             bar.update_clock(&view);
         }
-        st.control_center.refresh_time();
+        // Also runs on resume. Reproject awake-time deadlines after wall-clock changes.
+        st.control_center.refresh_time(&st.services);
+        st.sync_focus_display();
         st.calendar.refresh_clock_tick();
         st.calendar.reminders.tick();
         st.calendar.reminders.calendar_tick();

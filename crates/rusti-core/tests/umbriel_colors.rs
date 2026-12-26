@@ -63,3 +63,16 @@ fn never_follow_a_link_to_an_unrelated_file() {
     assert!(dest.is_symlink());
     assert_eq!(fs::read_to_string(target).expect("read"), "original");
 }
+
+#[test]
+fn export_respects_busy_directory_and_preserves_previous_colors() {
+    let dir = tempfile::tempdir().expect("dir");
+    let file = dir.path().join("umbriel-colors.toml");
+    fs::write(&file, "existing").expect("seed");
+    let guard = fs::File::open(dir.path()).expect("open");
+    guard.try_lock().expect("lock");
+    assert!(export_umbriel_colors(dir.path(), &ThemeConfig::default()).is_err());
+    assert_eq!(fs::read_to_string(&file).expect("read"), "existing");
+    guard.unlock().expect("unlock");
+    export_umbriel_colors(dir.path(), &ThemeConfig::default()).expect("export");
+}

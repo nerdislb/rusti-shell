@@ -199,7 +199,13 @@ fn timers(parent: &Row, editor: Rc<Editor>) {
 
 fn swatches(parent: &Row, c: &Config, draft: &Draft) {
     use ProjectColor::*;
-    let choices = colors::choices(&c.launcher);
+    let (choices, duplicates) = colors::choices(&c.launcher);
+    for workspace in duplicates {
+        parent.append(&text(
+            &format!("Duplicate workspace “{workspace}”. Rename one project to enable colors."),
+            "cc-toggle-sub",
+        ));
+    }
     parent.append(&text(if choices.is_empty() {
         "Give a project a unique workspace name in Projects or Rusti Desk to choose its color."
     } else {

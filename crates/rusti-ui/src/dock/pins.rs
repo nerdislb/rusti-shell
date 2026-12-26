@@ -1,9 +1,10 @@
 //! Persistent dock pinned-application store with safe atomic state writes,
 //! canonical desktop-ID matching, and missing desktop-entry resilience.
 
+use rusti_core::storage::LockedTarget;
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 
@@ -55,10 +56,29 @@ pub struct DockPinStore {
     state_path: PathBuf,
     config_pinned: Vec<String>,
     pinned: Vec<String>,
-    has_override: bool,
+    saved: Option<PersistedDockPins>,
 }
 
 impl DockPinStore {
+    pub(crate) fn apply(
+        &mut self,
+        action: super::DockAction,
+        index: &DesktopIndex,
+    ) -> Result<bool, String> {
+        use super::DockAction;
+        match action {
+            DockAction::FocusWindow { .. } => Ok(false),
+            DockAction::Pin { app_id } => self.pin(&app_id, index),
+            DockAction::Unpin { app_id } => self.unpin(&app_id, index),
+            DockAction::MovePinned {
+                app_id,
+                target_index,
+            } => self.move_pinned(&app_id, target_index, index),
+            DockAction::ShiftPinned { app_id, delta } => self.shift_pinned(&app_id, delta, index),
+            DockAction::ResetPinned => self.reset(index),
+        }
+    }
+
     /// Loads persisted dock pins from `state_path` when valid and derived from the
     /// current `config_pinned`, falling back cleanly to `config_pinned` otherwise.
     #[must_use]
@@ -71,10 +91,10 @@ impl DockPinStore {
                     state_path,
                     config_pinned: raw_config,
                     pinned,
-                    has_override: true,
+                    saved: Some(persisted),
                 };
             }
-            if let Err(err) = remove_persisted(&state_path) {
+            if let Err(err) = remove_persisted(&state_path, Some(&persisted)) {
                 tracing::warn!(
                     error = %err,
                     "could not remove superseded dock pins state file on startup"
@@ -87,7 +107,7 @@ impl DockPinStore {
             state_path,
             config_pinned: raw_config,
             pinned,
-            has_override: false,
+            saved: None,
         }
     }
 
@@ -101,10 +121,10 @@ impl DockPinStore {
         if next_config != self.config_pinned {
             self.config_pinned = next_config;
             let next_pinned = canonicalize_unique(&self.config_pinned, index);
-            let changed = next_pinned != self.pinned || self.has_override;
+            let changed = next_pinned != self.pinned || self.has_override();
             self.pinned = next_pinned;
-            self.has_override = false;
-            if let Err(err) = remove_persisted(&self.state_path) {
+            let saved = self.saved.take();
+            if let Err(err) = remove_persisted(&self.state_path, saved.as_ref()) {
                 tracing::warn!(
                     error = %err,
                     "could not remove superseded dock pins state file"
@@ -131,7 +151,7 @@ impl DockPinStore {
     /// Reports whether an interactive user override is currently active.
     #[must_use]
     pub const fn has_override(&self) -> bool {
-        self.has_override
+        self.saved.is_some()
     }
 
     /// Returns `(index, total)` if `app_id` is currently pinned.
@@ -244,11 +264,11 @@ impl DockPinStore {
 
     /// Removes the saved override file and restores `[dock].pinned` from `config.toml`.
     pub fn reset(&mut self, index: &DesktopIndex) -> Result<bool, String> {
-        remove_persisted(&self.state_path)?;
+        remove_persisted(&self.state_path, self.saved.as_ref())?;
         let restored = canonicalize_unique(&self.config_pinned, index);
-        let changed = restored != self.pinned || self.has_override;
+        let changed = restored != self.pinned || self.has_override();
         self.pinned = restored;
-        self.has_override = false;
+        self.saved = None;
         Ok(changed)
     }
 
@@ -258,9 +278,9 @@ impl DockPinStore {
             config_pinned: self.config_pinned.clone(),
             pinned: next.clone(),
         };
-        write_persisted(&self.state_path, &payload)?;
+        write_persisted(&self.state_path, &payload, self.saved.as_ref())?;
         self.pinned = next;
-        self.has_override = true;
+        self.saved = Some(payload);
         Ok(())
     }
 }
@@ -418,18 +438,30 @@ fn parse_string_array(value: &Value) -> Option<Vec<String>> {
     Some(out)
 }
 
-fn write_persisted(path: &Path, data: &PersistedDockPins) -> Result<(), String> {
+fn lock_current(path: &Path, expected: Option<&PersistedDockPins>) -> Result<LockedTarget, String> {
+    let lock = LockedTarget::acquire(path).map_err(|_| "dock pins unavailable")?;
+    let unchanged = match expected {
+        Some(snapshot) => read_persisted(path).as_ref() == Some(snapshot),
+        None => {
+            matches!(path.symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound)
+        }
+    };
+    unchanged
+        .then_some(lock)
+        .ok_or_else(|| "dock pins changed externally".to_owned())
+}
+
+fn write_persisted(
+    path: &Path,
+    data: &PersistedDockPins,
+    expected: Option<&PersistedDockPins>,
+) -> Result<(), String> {
     const FAILED: &str = "failed to save dock pinned applications";
     let parent = path.parent().ok_or_else(|| FAILED.to_owned())?;
     if !check_directory(parent, true) {
         return Err(FAILED.to_owned());
     }
-    match path.symlink_metadata() {
-        Ok(meta) if meta.is_file() => {}
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        _ => return Err(FAILED.to_owned()),
-    }
-
+    let lock = lock_current(path, expected)?;
     let payload = json!({
         "version": data.version,
         "config_pinned": data.config_pinned,
@@ -440,23 +472,18 @@ fn write_persisted(path: &Path, data: &PersistedDockPins) -> Result<(), String> 
         return Err(FAILED.to_owned());
     }
 
-    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|_| FAILED.to_owned())?;
-    temp.write_all(&encoded).map_err(|_| FAILED.to_owned())?;
-    temp.persist(path).map_err(|_| FAILED.to_owned())?;
-    Ok(())
+    lock.replace(&encoded).map_err(|_| FAILED.to_owned())
 }
 
-fn remove_persisted(path: &Path) -> Result<(), String> {
+fn remove_persisted(path: &Path, expected: Option<&PersistedDockPins>) -> Result<(), String> {
     const FAILED: &str = "failed to remove dock pinned applications state";
+    if matches!(path.symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound) {
+        return Ok(());
+    }
     if !path.parent().is_some_and(safe_directory) {
-        return match path.symlink_metadata() {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            _ => Err(FAILED.to_owned()),
-        };
+        return Err(FAILED.to_owned());
     }
-    match path.symlink_metadata() {
-        Ok(meta) if meta.is_file() => fs::remove_file(path).map_err(|_| FAILED.to_owned()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        _ => Err(FAILED.to_owned()),
-    }
+    lock_current(path, expected)?
+        .remove()
+        .map_err(|_| FAILED.to_owned())
 }

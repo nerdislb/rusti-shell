@@ -99,6 +99,31 @@ impl InhibitBackend for MockInhibitBackend {
 static PIPE_EOF_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tokio::test]
+async fn docking_does_not_replace_a_timer_or_cancel_an_app_hold() {
+    let _guard = PIPE_EOF_GUARD.lock().await;
+    let backend = MockInhibitBackend::default();
+    let mut m = InhibitorManager::new(backend.clone());
+    m.laptop_caffeine(true).await.expect("Desk");
+    m.set_caffeine(true, Some(Duration::from_secs(900)))
+        .await
+        .expect("timer");
+    let end = m.state().caffeine_until.expect("deadline");
+    for desk in [false, true] {
+        m.laptop_caffeine(desk).await.expect("transition");
+        assert_eq!(m.state().caffeine_until, Some(end));
+        assert!(m.state().caffeine);
+    }
+    assert!(!m.expire_caffeine(end - Duration::from_secs(1)));
+    assert!(m.expire_caffeine(end));
+    assert!(!m.state().caffeine);
+    m.profile_caffeine(true).await.expect("app");
+    m.laptop_caffeine(false).await.expect("Travel");
+    assert!(m.state().caffeine_profile_only);
+    m.profile_caffeine(false).await.expect("app exit");
+    assert!(!m.state().caffeine);
+}
+
+#[tokio::test]
 async fn timed_caffeine_reuses_fd_and_cancels_on_override() {
     let _guard = PIPE_EOF_GUARD.lock().await;
     let backend = MockInhibitBackend::default();

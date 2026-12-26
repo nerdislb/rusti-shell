@@ -4,9 +4,10 @@
 //! empty collection, manual selection precedence, and disable/cancel invariant can be tested
 //! headlessly.
 
+use rusti_core::storage::LockedTarget;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -186,29 +187,14 @@ impl Favorites {
 
     /// Saves favorites atomically with `0o600` file permissions and `0o700` parent directories,
     /// refusing any symlink in the parent chain or target file.
-    fn save_locked(&self, state_path: &Path) -> Result<()> {
+    fn save_locked(&self, lock: &LockedTarget) -> Result<()> {
         const FAILED: &str = "Cannot save favorites";
-        if !is_normalized_absolute(state_path) {
-            return Err(FAILED);
-        }
-        let parent = state_path.parent().ok_or(FAILED)?;
-        if !folders::check_directory(parent, true) {
-            return Err(FAILED);
-        }
-        match state_path.symlink_metadata() {
-            Ok(m) if m.is_file() => (),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            _ => return Err(FAILED),
-        }
         let ordered: Vec<&Path> = self.paths.iter().map(PathBuf::as_path).collect();
         let data = serde_json::to_vec(&ordered).map_err(|_| FAILED)?;
         if data.len() as u64 > MAX_FAVORITES_BYTES {
             return Err("Favorites limit reached");
         }
-        let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|_| FAILED)?;
-        temp.write_all(&data).map_err(|_| FAILED)?;
-        temp.persist(state_path).map_err(|_| FAILED)?;
-        Ok(())
+        lock.replace(&data).map_err(|_| FAILED)
     }
 
     /// Returns `true` if `path` is marked as a favorite.
@@ -244,6 +230,13 @@ impl Favorites {
         let _guard = FAVORITES_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        const FAILED: &str = "Cannot save favorites";
+        if !is_normalized_absolute(state_path)
+            || !folders::check_directory(state_path.parent().ok_or(FAILED)?, true)
+        {
+            return Err(FAILED);
+        }
+        let lock = LockedTarget::acquire(state_path).map_err(|_| FAILED)?;
         let mut store = Self::load_locked(state_path)?;
         let now_favorite = if store.paths.remove(path) {
             false
@@ -257,7 +250,7 @@ impl Favorites {
             store.paths.insert(path.to_path_buf());
             true
         };
-        store.save_locked(state_path)?;
+        store.save_locked(&lock)?;
         Ok(now_favorite)
     }
 }
