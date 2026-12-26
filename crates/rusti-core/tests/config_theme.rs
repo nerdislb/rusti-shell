@@ -316,6 +316,29 @@ fn test_config_paths_resolution_precedence() {
 }
 
 #[test]
+fn startup_privacy_guard_survives_errors_until_valid_load_even_with_default_values() {
+    let dir = TempDir::new().expect("tempdir");
+    let paths = ConfigPaths::from_dir(dir.path());
+    assert!(!ConfigStore::load_or_default(&paths).using_fallback());
+    let future = "[dock]\nlive_previews = false\n[control_center]\nfuture_layout = true\n";
+    fs::write(&paths.config_file, future).expect("future config");
+    let mut store = ConfigStore::load_or_default(&paths);
+    assert!(store.using_fallback() && store.last_error().is_some());
+    assert!(store.reload().is_err() && store.using_fallback());
+    fs::write(&paths.config_file, "[dock]\n").expect("repair");
+    fs::write(&paths.theme_file, "broken = [").expect("broken theme");
+    assert!(store.reload().is_err() && store.using_fallback());
+    fs::write(&paths.theme_file, "").expect("repair");
+    assert!(store.reload().expect("privacy transition"));
+    assert!(!store.using_fallback());
+    fs::write(&paths.config_file, "[dock]\nlive_previews = false\n").expect("opt out");
+    store.reload().expect("load policy");
+    fs::write(&paths.config_file, future).expect("malformed edit");
+    assert!(store.reload().is_err());
+    assert!(!store.using_fallback() && !store.config().dock.live_previews);
+}
+
+#[test]
 fn test_config_store_initial_malformed_and_io_error_resilience() {
     let dir = TempDir::new().expect("create tempdir");
     let paths = ConfigPaths::from_dir(dir.path());

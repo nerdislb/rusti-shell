@@ -41,6 +41,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert (state/env['PROJECTS']).stat().st_mode&0o777==0o600
     (state/"link").symlink_to(path)
     rejected(lambda:read(state/"link"))
+    backup=env["backup_switch_config"]
+    assert backup() is None
+    future=b"[dock]\nlive_previews = false\n[control_center]\nfuture_layout = true\n"
+    config=root/"config.toml"
+    theme=root/"theme.toml"
+    config.write_bytes(future)
+    theme.write_bytes(b"# test theme\n")
+    saved=backup()
+    assert saved.parent==state and saved.stat().st_mode & 0o777==0o700
+    assert read(saved/"config.toml")==future and read(saved/"theme.toml")==theme.read_bytes()
+    config.write_bytes(b"# updated\n")
+    assert backup()!=saved and read(saved/"config.toml")==future
+    config.unlink()
+    config.symlink_to(path)
+    rejected(backup)
+    config.unlink()
+    theme.unlink()
     item=[60,'One']
     save(env["INBOX"],[item])
     env["resolve_reminder"](item,10,now=74)
@@ -372,7 +389,6 @@ print('briefing\\033]0;title\\007\\nready')
                 "selected": "1-B", "previous": "1-A", "warning": None,
                 "builds": {"1-A": {"rustid": "a"*64}, "1-B": {"rustid": "b"*64}}}
         app.version_info=lambda:info
-        app.task=lambda worker, accept:accept(worker())
         def descendants(widget):
             yield widget
             child=widget.get_first_child()
@@ -393,6 +409,45 @@ print('briefing\\033]0;title\\007\\nready')
         def widget(kind, check):
             return next(w for w in descendants(app.body) if isinstance(w, kind) and check(w))
         Gtk = env["Gtk"]
+        inbox=state/env["INBOX"]
+        previous_inbox=inbox.read_bytes()
+        inbox.write_text("invalid")
+        app.go("Today")
+        assert widget(Gtk.Label, lambda w: "Reminder inbox unavailable" in w.get_text())
+        assert widget(Gtk.Label, lambda w: "Today's agenda" in w.get_text())
+        assert inbox.read_text()=="invalid"
+        inbox.write_bytes(previous_inbox)
+        # A failed poll must invalidate stale actions and schedule exactly one
+        # retry on the same page. Exercise the real asynchronous task handler.
+        original_path=os.environ["PATH"]
+        fake=root/"rustictl"
+        marker=root/"first-poll"
+        fake.write_text(f"""#!/usr/bin/python3 -I
+from pathlib import Path
+m=Path({str(marker)!r})
+if not m.exists():
+    m.touch()
+    raise SystemExit(1)
+print('{{"agents":{{"blocked":3,"error":0,"finished":0,"working":0,"idle":0}}}}')
+""")
+        fake.chmod(0o700)
+        try:
+            os.environ["PATH"]=f"{root}:{original_path}"
+            app.go("Agents")
+            for expected in ("Retrying", "3 waiting"):
+                end=time.monotonic()+8
+                while time.monotonic()<end:
+                    env["GLib"].MainContext.default().iteration(False)
+                    if any(isinstance(w,Gtk.Label) and expected in w.get_text() for w in descendants(app.body)):
+                        break
+                    time.sleep(.005)
+                else:
+                    raise AssertionError("Missing agent status: "+expected)
+            assert not app.note.get_label()
+            print("Agents: retry and recovery after rustictl failure: OK")
+        finally:
+            os.environ["PATH"]=original_path
+        app.task=lambda worker, accept:accept(worker())
         navigate("--tasks", "Tasks")
         assert widget(Gtk.Label, lambda w: w.get_text() == "North  ·  1")
         widget(Gtk.Expander, lambda w: True).set_expanded(True)

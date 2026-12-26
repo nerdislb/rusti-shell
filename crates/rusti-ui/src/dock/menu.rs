@@ -491,6 +491,14 @@ impl DockMenuHost {
             popover: popover.clone(),
             kind,
         });
+        // A non-keyboard bar may have no GTK focus child. GTK checks the
+        // current focus's ancestry when opening an autohiding popover.
+        // Set only the bar's local focus, without requesting a Wayland grab.
+        if let Some(root) = stable_parent.root()
+            && root.focus().is_none()
+        {
+            root.set_focus(Some(stable_parent));
+        }
         popover.popup();
     }
 }

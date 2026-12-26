@@ -15,6 +15,10 @@ Open the grid next to Settings in Control Center, launch **Rusti Desk** from the
 - **Displays.** Save the selected modes and position in Control Center. On reopening Displays Rusti matches the output names and advertised modes. Test the proposal and keep it within 15 seconds. No automatic mode change on hotplug. Connector names alone cannot always distinguish two monitors.
 - **Local files.** Tasks, snippets, reminder inbox, project presets, display profiles and settings use separate private JSON files under the Rusti XDG state folder. Existing projects in config.toml and the iCloud agenda are read separately.
 
+If Rusti cannot report its agent status, **Agents** removes stale shortcuts and shows a retry message. The next poll starts four seconds after the last request finishes. Leaving the page cancels the refresh cycle.
+
+Reminder delivery continues even if Desk cannot read or save its inbox. The calendar reports incomplete history. A malformed private inbox is preserved as `reminder-inbox.json.invalid` in the Rusti state directory before a replacement is written. Existing backups and files with unsafe permissions are left untouched. In that case, check the inbox before expecting new entries in Desk. The rest of Today stays accessible.
+
 ## Project tasks
 
 Open **Desk → Tasks** or run `rusti-desk --tasks`. Today shows the first four open tasks. Expand **Project, folder and context note** to add details. Refresh to see changes made while Desk was open.
@@ -82,11 +86,15 @@ The optional duration accepts 1 through 1440 minutes. The JSON status reports th
 
 Desk saves up to 64 profiles in `$XDG_STATE_HOME/rusti/desk-profiles.json` (normally `~/.local/state/rusti/desk-profiles.json`). Use a private regular file owned by the user with mode 0600. The optional [starter list](../config/desktop-profiles.json) enables keep-awake for focused mpv and VLC windows. Steam, OBS, Zoom and Godot examples are initially disabled. IDs match ASCII letters without regard to case. Wildcards, duplicate IDs and executable fields are rejected. Desk requests a reload after saving. Use `rustictl reload-profiles` after external edits. Invalid edits leave the accepted rules active until restart or the next successful reload. No file means no automatic rules.
 
-After building both release binaries, run `python3 -I scripts/check-desk.py` and `python3 -I scripts/check-geometry-motion.py --profiles`. The latter runs an isolated compositor, two overlapping app profiles, a simulated crash and a one-minute timer.
+If the profiles are unreadable, malformed or unsafe, Rusti hides live previews, next-event clock titles and notification banners until a successful reload. Control Center shows a warning. Fix the file and run `rustictl reload-profiles`. A missing optional file is valid. An invalid first load of the configuration or theme triggers the same protection until a valid load. Correct both files and run `rustictl reload`. A later rejected edit retains the last valid configuration. Explicitly opened history and calendar pages may still show private content.
+
+After building both release binaries, run `python3 -I scripts/check-desk.py` and `python3 -I scripts/check-geometry-motion.py --profiles`. The latter runs an isolated compositor, two overlapping app profiles, a simulated crash and a one-minute timer. Run `python3 -I scripts/check-geometry-motion.py --previews` to test startup privacy, recovery and preview revocation.
 
 ## Local versions
 
 The local installation uses `/usr/local/lib/rusti/desktop/releases/<name>` and one current symlink shared by rustid and rustictl. Login scripts, system packages and existing theme files are outside this switch. The Desk helper and version tools are installed independently. Open **Versions** in the sidebar or via Settings. **Running now** identifies the process attached to this session’s control socket. **Next start** identifies the selected pair. **Previous selection** is the verified rollback opportunity, which can differ from the last running shell. The 12-character build ID comes from the SHA-256 digest of rustid. The full digests of both installed files appear in the JSON report. Switching the link changes the CLI immediately. The running process continues until exit. A full logout closes applications, so save work first.
+
+**Before switching**, check whether the target accepts your settings. An older build may fall back to defaults, enabling previews, unmuting apps or using a different lock command. Desk warns and copies your existing `config.toml` and `theme.toml` into a new private `before-switch-*` directory under the Rusti state folder before requesting authorization. It cancels the switch if the backup fails. The backup remains available even if authorization is denied. Other users' files, state and styles are outside that backup. The privileged CLI warns without reading or copying user files. Back them up separately for a CLI switch. Neither path attempts to run a target as root to check compatibility.
 
 To stage a future trusted local build, review the source, run the tests and build both programs. An administrator can run the following from the source directory with a fresh version name.
 

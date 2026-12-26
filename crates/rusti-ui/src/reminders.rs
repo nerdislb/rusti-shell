@@ -115,8 +115,8 @@ impl Controller {
         glib::spawn_future_local(async move {
             let result = match job.await {
                 Ok((result, mut delivered)) => {
-                    if let Ok(items) = &result {
-                        delivered.retain(|i| items.contains(i));
+                    if let Ok(update) = &result {
+                        delivered.retain(|i| update.items.contains(i));
                     }
                     this.delivered.replace(delivered);
                     result
@@ -128,10 +128,10 @@ impl Controller {
             // Validation errors belong to the draft, not to the next date or popup.
             let draft_error = adding && original.upgrade().is_some() && this.loaded.get();
             match result {
-                Ok(items) => {
-                    this.items.replace(items);
+                Ok(update) => {
+                    this.items.replace(update.items);
                     this.loaded.set(true);
-                    this.error.set(None);
+                    this.error.set(update.warning);
                     if adding && let Some(view) = original.upgrade() {
                         view.title.set_text("");
                     }

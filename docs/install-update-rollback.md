@@ -207,8 +207,12 @@ snapshot including previously absent directories. Validate and log in as in §3.
 - Restoring replaces newer settings, generated colors, launcher history, pins,
   favorites and folder choices. New formats may be incompatible with A.
 - An older `rustid` still starts with a config it cannot read, but uses the
-  defaults for all of it. The usual sign is a missing or changed bar. Check that
-  `last_error` in `rustictl status --json` is `null` after every downgrade.
+  defaults for all of it. This may re-enable previews, ignore muted apps and
+  replace a custom lock command with `swaylock -f`. Current builds hide previews,
+  clock event titles and notification banners on startup load errors. Earlier
+  builds may lack that protection. Before sharing your screen, check that
+  `last_error` in `rustictl status --json` is `null` and verify your privacy
+  settings and lock command. See [Desk backups](desk.md#local-versions).
 - The snapshot can expose private paths and commands. Protect it. External
   wallpapers, notes, clipboard databases, custom helpers and system/greeter
   files are **not** backed up. Symlinks are copied as links, not their targets.

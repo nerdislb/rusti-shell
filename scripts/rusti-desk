@@ -100,6 +100,23 @@ def atomic(path, data, before=None):
             Path(f.name).unlink(missing_ok=True)
 
 
+def backup_switch_config():
+    """Keep the caller's exact TOML, including fields an older shell rejects."""
+    files = {}
+    for name in ("config.toml", "theme.toml"):
+        try:
+            files[name] = read(CONF/name, 1048576, False)
+        except FileNotFoundError:
+            continue
+    if not files:
+        return None
+    trusted_dir(STATE)
+    folder = Path(tempfile.mkdtemp(dir=STATE, prefix="before-switch-"))
+    for name, data in files.items():
+        atomic(folder/name, data)
+    return folder
+
+
 def save(name, value):
     data = json.dumps(value, ensure_ascii=False).encode()
     require(len(data) <= 65536, "Storage limit reached.")
@@ -383,6 +400,8 @@ def agent_snapshot(project=space_rows):
     counts = json.loads(run(["rustictl", "status", "--json"])).get("agents")
     if counts is None:
         return None, None
+    require(isinstance(counts, dict) and all(type(counts.get(k)) is int
+            for k in ("blocked", "error", "finished", "working", "idle")), "Invalid agent counts.")
     try:
         config = tomllib.loads(read(CONF/"config.toml", 1048576, False).decode())["agents"]
         focus = config["focus"]
@@ -937,11 +956,13 @@ class Desk(Gtk.Application):
         except (ValueError,OSError,TypeError,KeyError,IndexError,AttributeError,sp.SubprocessError) as e:
             self.note.set_label(str(e) if type(e) is ValueError else "Unavailable. Check your settings and try again.")
 
-    def task(self,worker,accept):
+    def task(self,worker,accept,on_error=None):
         token=self.generation
         def finish(result,problem):
             if token==self.generation:
-                if problem:
+                if problem and on_error is not None:
+                    self.guard(on_error)
+                elif problem:
                     self.note.set_label(problem)
                 else:
                     self.guard(lambda:accept(result))
@@ -1110,12 +1131,17 @@ class Desk(Gtk.Application):
             summary=label("Weather from Open-Meteo…","desk-note")
             self.add(summary)
             self.task(lambda:weather(city),summary.set_label)
-        inbox=load(INBOX)
-        if inbox:
-            self.section("Due · including quiet hours")
-            for item in reversed(inbox):
-                self.row(dt.datetime.fromtimestamp(item[0]).strftime("%d %b  %H:%M")+"   "+item[1],
-                         self.action("+10 min",lambda x=item:self.resolve(x,10)),
+        try:
+            inbox=load(INBOX)
+            rows=[(dt.datetime.fromtimestamp(item[0]).strftime("%d %b  %H:%M")+"   "+item[1], item)
+                  for item in reversed(inbox)]
+        except (ValueError, OSError, TypeError, IndexError, KeyError, OverflowError):
+            self.add(label("Reminder inbox unavailable. Check the file and permissions.", "desk-note"))
+        else:
+            if rows:
+                self.section("Due · including quiet hours")
+            for title, item in rows:
+                self.row(title, self.action("+10 min",lambda x=item:self.resolve(x,10)),
                          self.action("Done",lambda x=item:self.resolve(x,0)))
         self.guard(lambda: self.tasks(compact=True))
         self.section("Today's agenda")
@@ -1182,10 +1208,18 @@ class Desk(Gtk.Application):
         def refresh():
             if token!=self.generation or not self.win.get_visible():
                 return False
-            def show(result):
-                display(result)
+            def show(result=None):
+                nonlocal previous
+                # Only one request in flight. Navigation invalidates its callback.
                 GLib.timeout_add_seconds(4,refresh)
-            self.task(agent_snapshot,show)
+                if result is None:
+                    previous = None
+                    summary.set_label("Agent status unavailable. Retrying…")
+                    while child := details.get_first_child():
+                        details.remove(child)
+                else:
+                    display(result)
+            self.task(agent_snapshot,show,on_error=show)
             return False
         GLib.idle_add(refresh)
 
@@ -1668,7 +1702,11 @@ class Desk(Gtk.Application):
     def confirm_build(self, current, target, rollback):
         action = "Roll back" if rollback else "Select"
         dialog = Gtk.AlertDialog(message=action + " for the next start?",
-            detail=f"{target}\n\nThis changes the command line tools now and the shell at its next start for all users. Your current session stays open.",
+            detail=(f"{target}\n\nThis changes the tools now and the shell at next login for all users. "
+                    "Your session stays open.\n\nCompatibility is not verified. Older builds may "
+                    "enable previews, ignore muted apps and use the default lock command. "
+                    "Desk will back up your config.toml and theme.toml if present. "
+                    "Check privacy settings before sharing your screen."),
             buttons=["Cancel", action], cancel_button=0, default_button=0, modal=True)
 
         def decided(prompt, result):
@@ -1683,10 +1721,15 @@ class Desk(Gtk.Application):
 
             def apply():
                 try:
+                    folder = backup_switch_config()
+                except (ValueError, OSError):
+                    return "Switch cancelled. Could not back up your Rusti settings."
+                saved = f" Backup: {folder}" if folder else ""
+                try:
                     run(["/usr/bin/pkexec", str(VERSION), *args], 90)
                 except (sp.SubprocessError, OSError):
-                    return "Switch not confirmed. Check the selection and authorization."
-                return "Selected for the next start. Your session is still running."
+                    return "Switch not confirmed. Check the selection and authorization." + saved
+                return "Selected for the next start. Your session is still running." + saved
 
             def finish(message):
                 self.go("Versions")

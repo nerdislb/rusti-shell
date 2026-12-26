@@ -91,6 +91,62 @@ window.present()
 GLib.MainLoop().run()
 """
 
+def check_startup(work, cfg_dir, start, binaries, ctl, until, require):
+    """Run on the private unlocked seat, with a known idle PipeWire graph."""
+    config = cfg_dir / "config.toml"
+    original = config.read_bytes()
+    rules = work / "state/rusti/desk-profiles.json"
+    rules.parent.mkdir(mode=0o700, exist_ok=True)
+    schedule = rules.with_name("reminders.json")
+    inbox = rules.with_name("reminder-inbox.json")
+    due = [[60, "Synthetic missed reminder"]]
+    schedule.write_text(json.dumps(due))
+    inbox.write_text("invalid")
+    for path in (schedule, inbox):
+        path.chmod(0o600)
+
+    def report():
+        return json.loads(ctl("status", "--json"))
+
+    for kind in ("invalid", "permissions", "newer-config"):
+        if kind == "newer-config":
+            config.write_text("[dock]\nlive_previews = false\n[control_center]\nfuture_layout = true\n")
+        else:
+            rules.write_text("invalid" if kind == "invalid" else "[]")
+            rules.chmod(0o644 if kind == "permissions" else 0o600)
+        daemon = start("startup-" + kind, binaries / "rustid")
+        until(lambda: (work / "runtime/ctl").is_socket(), "startup socket")
+        until(lambda: report()["outputs"], "startup output")
+        time.sleep(.5)
+        state = report()
+        desktop = state["desktop"]
+        require(bool(state["last_error"]) == (kind == "newer-config"), kind + " diagnostic")
+        require(desktop["profiles_error"] == (kind != "newer-config"), kind + " profile status")
+        require(desktop["calendar_private"] and not desktop["window_previews_allowed"]
+                and state["dnd_active"], kind + " startup privacy")
+        if kind == "invalid":
+            until(lambda: json.loads(schedule.read_text()) == [] and report()["notification_count"] == 1,
+                  "delivery despite malformed inbox")
+            require(json.loads(inbox.read_text()) == due and report()["notification_toasts"] == 0,
+                    "private reminder delivered exactly once")
+        else:
+            require(state["notification_count"] == 0, "reminder repeated after restart")
+        ctl("toggle", "overview", success=False)
+        if kind == "newer-config":
+            config.write_bytes(original)
+            ctl("reload")
+        else:
+            rules.chmod(0o600)
+            rules.write_text("[]")
+            ctl("reload-profiles")
+            rules.unlink()
+        until(lambda: report()["desktop"]["window_previews_allowed"] and not report()["dnd_active"],
+              kind + " privacy recovery")
+        ctl("quit")
+        require(daemon.wait(timeout=5) == 0, "private daemon exit")
+    print("Invalid and unsafe profiles, incompatible configuration, reminder delivery and recovery OK")
+
+
 def check(work, run, start, ctl, mapped, pointer, daemon, until, require, env, compositor):
     cc = runpy.run_path(str(Path(__file__).with_name("check-control-center.py")))
     stress = os.environ.get("RUSTI_PREVIEW_STRESS") == "1"
@@ -591,6 +647,20 @@ def check(work, run, start, ctl, mapped, pointer, daemon, until, require, env, c
     move(x, y)
     until(lambda: displayed(pink), "preview enabled again")
     print("Window closed, stale pixels removed and preview setting reloaded OK")
+
+    profiles = work / "state/rusti/desk-profiles.json"
+    profiles.write_text("invalid")
+    profiles.chmod(0o600)
+    ctl("reload-profiles", success=False)
+    until(lambda: not permitted() and not displayed(pink) and not workers(), "invalid profiles revoke preview")
+    profiles.write_text("[]")
+    ctl("reload-profiles")
+    until(permitted, "profiles repaired")
+    profiles.unlink()
+    move(900, 100)
+    time.sleep(.45)
+    move(x, y)
+    until(lambda: displayed(pink), "preview restored after profile repair")
 
     private = work / "private.toml"
     private.write_text((work / "dev-umbriel.toml").read_text().replace("^private-app$", "^studio$"))

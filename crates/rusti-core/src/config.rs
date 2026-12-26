@@ -1008,6 +1008,7 @@ pub struct ConfigStore {
     theme: ThemeConfig,
     had_non_empty_config: bool,
     had_non_empty_theme: bool,
+    using_fallback: bool,
     last_error: Option<String>,
 }
 
@@ -1023,6 +1024,7 @@ impl ConfigStore {
             theme: ThemeConfig::default(),
             had_non_empty_config: false,
             had_non_empty_theme: false,
+            using_fallback: true,
             last_error: None,
         };
         let _ = store.load_inner(false);
@@ -1065,13 +1067,22 @@ impl ConfigStore {
         };
 
         next_config.appearance.profile.apply(&mut next_theme);
-        let changed = next_config != self.config || next_theme != self.theme;
+        // Even a recovery to identical defaults changes the privacy policy.
+        let changed = self.using_fallback || next_config != self.config || next_theme != self.theme;
+        self.using_fallback = false;
         self.config = next_config;
         self.theme = next_theme;
         self.had_non_empty_config = next_had_non_empty_config;
         self.had_non_empty_theme = next_had_non_empty_theme;
         self.last_error = None;
         Ok(changed)
+    }
+
+    /// True only until the first successful load. Absent optional files count
+    /// as valid defaults. A rejected edit keeps the previously accepted policy.
+    #[must_use]
+    pub fn using_fallback(&self) -> bool {
+        self.using_fallback
     }
 
     /// Returns the currently active valid configuration.

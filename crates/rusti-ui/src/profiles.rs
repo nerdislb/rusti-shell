@@ -65,8 +65,10 @@ fn parse(data: &[u8]) -> Result<Vec<Rule>, &'static str> {
 
 fn load() -> Result<Vec<Rule>, &'static str> {
     let dir = folders::state_dir();
-    if !dir.try_exists().map_err(|_| "Profile folder unavailable")? {
-        return Ok(vec![]);
+    match dir.symlink_metadata() {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(vec![]),
+        Err(_) => return Err("Profile folder unavailable"),
+        Ok(_) => {}
     }
     if !folders::check_directory(&dir, false)
         || !dir.metadata().is_ok_and(|m| {
@@ -107,7 +109,10 @@ impl Profiles {
     pub fn new() -> Self {
         let mut state = Self::default();
         if let Err(error) = state.reload() {
-            tracing::warn!(error, "Ignoring invalid profiles");
+            tracing::warn!(
+                error,
+                "Privacy protection active until profiles can be loaded"
+            );
         }
         state
     }
@@ -160,7 +165,10 @@ impl Profiles {
         self.focus || self.effects.quiet
     }
     pub fn private(&self) -> bool {
-        self.focus || self.effects.private
+        self.invalid || self.focus || self.effects.private
+    }
+    pub fn invalid(&self) -> bool {
+        self.invalid
     }
 
     pub fn set_focus(

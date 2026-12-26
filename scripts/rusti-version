@@ -177,6 +177,11 @@ def change(args):
     if current == target:
         print(f"Already selected: {target}")
         return
+    # This privileged helper must not run a target binary or open a user's
+    # settings. Desk takes a private backup as the user before invoking it.
+    print("Warning: configuration compatibility is not verified. Older builds may "
+          "enable previews, forget app mutes and use the default lock command. "
+          "Back up config.toml and theme.toml before switching.", flush=True)
     if args.dry_run:
         print(f"Verified for next start: {target} ({hashes['rustid'][:12]}). No change.")
         return

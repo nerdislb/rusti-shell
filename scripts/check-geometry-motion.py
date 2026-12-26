@@ -216,12 +216,12 @@ class VirtualPointer:
             if obj == cb:
                 break
 
-    def click(self, x: int, y: int, hold: float = 0.015):
+    def click(self, x: int, y: int, hold: float = 0.015, *, button: int = 272):
         self._wire(5, 1, self._args(self._now(), x, y, self.width, self.height))
         self._wire(5, 4)
         time.sleep(hold)
         for down in (1, 0):
-            self._wire(5, 2, self._args(self._now(), 272, down))
+            self._wire(5, 2, self._args(self._now(), button, down))
             self._wire(5, 4)
             time.sleep(hold)
         self.roundtrip()
@@ -558,6 +558,9 @@ esac
     clients = []
     try:
         vptr = VirtualPointer(rt, display, compositor.pid, out_w, out_h)
+        if previews:
+            test["check_startup"](work, cfg_dir, start, BIN, ctl, until, require)
+            audio_pid_path.unlink(missing_ok=True)
         daemon = start("rustid", BIN / "rustid")
         until(lambda: (rt / "ctl").is_socket(), "private rustid socket")
         until(audio_pid_path.is_file, "private pactl fixture")

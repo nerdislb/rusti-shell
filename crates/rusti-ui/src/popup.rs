@@ -619,6 +619,7 @@ struct ControlCenterWidgets {
     history_button: Button,
     focus_btn: Button,
     focus_sub: Label,
+    privacy_warning: Label,
     dnd_btn: Button,
     dnd_sub: Label,
     audio_sync_guard: SliderSyncGuard,
@@ -1380,9 +1381,28 @@ impl ControlCenterPopup {
         }
     }
 
-    pub(crate) fn sync_focus(&self, active: bool, deadline: Option<Instant>, count: usize) {
+    pub(crate) fn sync_focus(
+        &self,
+        active: bool,
+        deadline: Option<Instant>,
+        count: usize,
+        config_fallback: bool,
+        profiles_invalid: bool,
+    ) {
         let inner = self.inner.borrow();
         let Some(w) = &inner.widgets else { return };
+        let warning = match (config_fallback, profiles_invalid) {
+            (true, true) => "Check configuration and profiles. Using default lock command.",
+            (true, false) => "Check config.toml and theme.toml. Using default lock command.",
+            (false, true) => "Check desktop profiles and file permissions.",
+            _ => "",
+        };
+        w.privacy_warning.set_visible(!warning.is_empty());
+        if !warning.is_empty() {
+            w.privacy_warning.set_text(&format!(
+                "{warning} Previews, clock titles and banners are hidden until reload succeeds."
+            ));
+        }
         sync_toggle(&w.focus_btn, &w.focus_sub, active, deadline, None);
         let mut hint = String::from(
             "Pause banners and hide calendar titles at the clock. Right-click to set a timer.",
@@ -1681,6 +1701,13 @@ fn build_control_center_widgets(
         action_tx.clone(),
     );
     root.append(&heading);
+    let privacy_warning = Label::new(None);
+    privacy_warning.add_css_class("warning");
+    privacy_warning.set_wrap(true);
+    privacy_warning.set_max_width_chars(40);
+    privacy_warning.set_xalign(0.);
+    privacy_warning.set_visible(false);
+    root.append(&privacy_warning);
     root.add_css_class("cc-root");
     root.set_size_request(CONTROL_CENTER_WIDTH_PX, -1);
 
@@ -2349,6 +2376,7 @@ fn build_control_center_widgets(
         history_button,
         focus_btn,
         focus_sub,
+        privacy_warning,
         dnd_btn,
         dnd_sub,
         audio_sync_guard,

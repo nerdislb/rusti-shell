@@ -160,10 +160,10 @@ impl DaemonState {
             wallpaper_accent_active: self.active_theme.is_derived(),
             wallpaper_rotation_active: self.wallpaper_rotation.is_active(),
             agents: self.agents.counts(),
-            desktop: Some(self.profiles.status(
-                self.services.privacy.screen || self.capture.recording().is_some(),
-                self.dock_menu.previews.allowed(),
-            )),
+            desktop: Some(
+                self.profiles
+                    .status(self.suppress_banners(), self.dock_menu.previews.allowed()),
+            ),
         }
     }
 
@@ -349,13 +349,17 @@ impl DaemonState {
         }
     }
 
-    fn close_all_popups(&self) {
+    fn close_backdrop_popups(&self) {
         self.control_center.hide();
         self.calendar.hide();
         self.widget_dashboard.hide();
         self.backdrop.hide();
         self.launcher.hide();
         self.backdrop.finish_exit();
+    }
+
+    fn close_all_popups(&self) {
+        self.close_backdrop_popups();
         self.tray_menu.close();
         self.dock_menu.close();
     }
@@ -368,6 +372,15 @@ impl DaemonState {
         for (_, bar) in &self.bars {
             bar.set_visible_bar(visible);
         }
+    }
+
+    fn reload_profiles(&mut self) -> Result<(), &'static str> {
+        let result = self.profiles.reload();
+        // A failed load changes the policy too. Revoke existing previews now,
+        // even if a subsequent config or CSS reload fails.
+        self.sync_profiles();
+        self.sync_toasts();
+        result
     }
 
     fn sync_profiles(&mut self) {
@@ -395,6 +408,8 @@ impl DaemonState {
             self.profiles.focus,
             self.profiles.deadline,
             self.profiles.effects.count,
+            self.config_store.using_fallback(),
+            self.profiles.invalid(),
         );
     }
 
@@ -423,8 +438,15 @@ impl DaemonState {
         Ok(())
     }
 
+    fn suppress_banners(&self) -> bool {
+        self.services.privacy.screen
+            || self.capture.recording().is_some()
+            || self.config_store.using_fallback()
+            || self.profiles.invalid()
+    }
+
     fn sync_toasts(&mut self) {
-        let presenting = self.services.privacy.screen || self.capture.recording().is_some();
+        let presenting = self.suppress_banners();
         for (_, bar) in &self.bars {
             bar.set_presenting(presenting || self.profiles.private());
         }
@@ -521,8 +543,11 @@ impl DaemonState {
 
     fn reload_all(&mut self, explicit: bool) -> Result<Option<(PathBuf, ThemeConfig)>, String> {
         if explicit {
-            if let Err(error) = self.profiles.reload() {
-                tracing::warn!(error, "Keeping previous desktop profiles");
+            if let Err(error) = self.reload_profiles() {
+                tracing::warn!(
+                    error,
+                    "Keeping previous desktop profiles with privacy protection"
+                );
             }
             self.calendar.reminders.refresh_schedule();
         }
@@ -702,7 +727,7 @@ pub fn run_daemon() -> Result<(), String> {
     let config_paths = ConfigPaths::resolve();
     let config_store = ConfigStore::load_or_default(&config_paths);
     if let Some(err) = config_store.last_error() {
-        tracing::warn!(error = %err, "initial config load reported error; using defaults");
+        tracing::warn!(error = %err, "initial load failed, using defaults with privacy protection");
     }
 
     let control_socket_path = default_control_socket_path().map_err(|err| err.to_string())?;
@@ -1595,12 +1620,8 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                 }
                 ControlRequest::ReloadProfiles => {
                     let mut st = state_for_control.borrow_mut();
-                    let response = match st.profiles.reload() {
-                        Ok(()) => {
-                            st.sync_profiles();
-                            st.sync_toasts();
-                            ControlResponse::Ok
-                        }
+                    let response = match st.reload_profiles() {
+                        Ok(()) => ControlResponse::Ok,
                         Err(e) => ControlResponse::Err(e.into()),
                     };
                     let _ = reply_tx.send(response);
@@ -2218,12 +2239,7 @@ fn handle_open_tray_menu(
 ) {
     let (stable_parent, pointing_to, req_gen, client, ui_action_tx) = {
         let st = state.borrow();
-        st.launcher.hide();
-        st.control_center.hide();
-        st.calendar.hide();
-        st.widget_dashboard.hide();
-        st.backdrop.hide();
-        st.backdrop.finish_exit();
+        st.close_backdrop_popups();
         st.dock_menu.close();
         let req_gen = st.tray_menu.next_generation();
 
@@ -2279,13 +2295,7 @@ fn handle_open_dock_menu(
 ) {
     let prepared = {
         let st = state.borrow();
-        st.launcher.hide();
-        st.control_center.hide();
-        st.calendar.hide();
-        st.backdrop.hide();
-        st.backdrop.finish_exit();
-        st.tray_menu.close();
-        st.dock_menu.close();
+        st.close_all_popups();
 
         let Some((stable_parent, pointing_to)) = resolve_bar_menu_anchor(&st.bars, anchor_widget)
         else {
@@ -2350,11 +2360,7 @@ fn handle_open_dock_window_picker(
     let outcome = {
         let st = state.borrow();
         let toggle_closed = st.dock_menu.should_toggle_closed_for(app_id);
-        st.launcher.hide();
-        st.control_center.hide();
-        st.calendar.hide();
-        st.backdrop.hide();
-        st.backdrop.finish_exit();
+        st.close_backdrop_popups();
         st.tray_menu.close();
 
         if toggle_closed {

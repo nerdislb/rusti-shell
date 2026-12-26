@@ -7,6 +7,7 @@ import os
 import re
 import runpy
 import shutil
+import socket
 import subprocess as sp
 import tempfile
 import time
@@ -76,6 +77,7 @@ with tempfile.TemporaryDirectory(prefix='dock-') as tmp:
         print(command or 'clock', expected, calendar, 'OK')
 
     swaymsg = shutil.which('swaymsg')
+    ipc = socket.socket(socket.AF_UNIX)
     try:
         (t/'conf').write_text('output * mode 1280x800\nseat seat0 fallback true\n')
         (t/'bus.conf').write_text(f'<busconfig><type>session</type><listen>{bus}</listen>'
@@ -89,6 +91,11 @@ with tempfile.TemporaryDirectory(prefix='dock-') as tmp:
         cfg = t/'rusti/config.toml'
         cfg.write_text(cfg.read_text().replace('profile = "custom"', 'profile = "ink"'))
         shutil.copyfile(root/'config/ink-evolution.css', t/'rusti/style.css')
+        # Feed only synthetic window IDs to the private Sway seat.
+        env["UMBRIEL_SOCKET"] = tmp + "/umbriel.sock"
+        ipc.bind(env["UMBRIEL_SOCKET"])
+        ipc.listen()
+        ipc.settimeout(4)
         env['WAYLAND_DEBUG'] = 'client'
         start(root/'target/release/rustid')
         del env['WAYLAND_DEBUG']
@@ -117,10 +124,36 @@ with tempfile.TemporaryDirectory(prefix='dock-') as tmp:
         ptr.width = 1280
         ptr.click(22, 28)
         check([1], 1)
+        ptr.click(900, 600)
+        check([1, 2], None, 'output HEADLESS-2 enable')
+        ptr.width = 2560
+        cfg.write_text(re.sub(r'^pinned = .*$', 'pinned = []', cfg.read_text(), flags=re.M)
+                       .replace('start = ["clock",', 'start = ["widget:probe", "clock",')
+                       + '\n[widgets.probe]\n')
+        ctl('reload')
+        ctl('widget', 'set', 'probe', '{"text":"42","panel":{"title":"Probe"}}')
+        with ipc.accept()[0] as stream:
+            stream.settimeout(3)
+            with stream.makefile('rb') as reader:
+                assert json.loads(reader.readline())['cmd'] == 'subscribe'
+            rows = [dict(id=str(n)*32, title=f"Test {n}", app_id="probe") for n in (1, 2)]
+            stream.sendall((json.dumps(dict(event="windows", data=rows))+"\n").encode())
+            time.sleep(.6)
+            for button in (273, 272):
+                ptr.click(22, 20)
+                check([1, 2], 1)
+                before = (t / 'rustid.log').read_text().count('.get_popup(')
+                ptr.click(1302, 400, button=button)
+                check([1, 2])
+                assert (t / 'rustid.log').read_text().count('.get_popup(') > before, button
+                ptr.click(2000, 500)
+                time.sleep(.4)
+            print("Widget on A closed by dock menu and window picker on B OK")
         ptr.close()
         ctl('quit')
         assert children[-1].wait(timeout=4) == 0
     finally:
+        ipc.close()
         for child in reversed(children):
             if child.poll() is None:
                 child.terminate()

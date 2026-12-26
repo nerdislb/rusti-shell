@@ -2,6 +2,11 @@ use std::{collections::BTreeSet, path::Path};
 pub(super) type Item = (i64, String);
 pub(super) type Items = BTreeSet<Item>;
 pub(super) type Result<T> = std::result::Result<T, &'static str>;
+#[derive(Debug)]
+pub(super) struct Update {
+    pub items: Items,
+    pub warning: Option<&'static str>,
+}
 pub(super) enum Change {
     Load,
     Add(Item),
@@ -17,6 +22,9 @@ use std::{
     path::PathBuf,
 };
 const FILE: &str = "reminders.json";
+const INBOX: &str = "reminder-inbox.json";
+const INBOX_UNAVAILABLE: &str = "Check reminder inbox. Delivery history may be incomplete.";
+const INBOX_REPAIRED: &str = "Damaged reminder inbox saved as reminder-inbox.json.invalid.";
 const MAX: usize = 64;
 const LIMIT: u64 = 65536;
 const STORAGE: &str = "Check reminder storage and permissions.";
@@ -92,6 +100,31 @@ fn save_named(dir: &File, name: &str, items: &Items) -> Result<()> {
     Ok(())
 }
 
+// Only malformed *private* data can be moved. Never follow or replace a
+// link, an unsafe file or an earlier backup. Delivery is independent of Desk.
+fn delivery_inbox(dir: &File, warning: &mut Option<&'static str>) -> Option<Items> {
+    match read_named(dir, INBOX) {
+        Ok(items) => Some(items),
+        Err(INVALID)
+            if rustix::fs::renameat_with(
+                dir,
+                INBOX,
+                dir,
+                "reminder-inbox.json.invalid",
+                rustix::fs::RenameFlags::NOREPLACE,
+            )
+            .is_ok() =>
+        {
+            *warning = Some(INBOX_REPAIRED);
+            Some(Items::new())
+        }
+        Err(_) => {
+            *warning = Some(INBOX_UNAVAILABLE);
+            None
+        }
+    }
+}
+
 // Read again under the same advisory lock as delivery and replacement, so a
 // second shell can't overwrite another session's edits with a stale snapshot.
 pub(super) fn transact(
@@ -99,13 +132,16 @@ pub(super) fn transact(
     change: Change,
     now: i64,
     deliver: impl FnMut(&Item) -> bool,
-) -> Result<Items> {
+) -> Result<Update> {
     if matches!(change, Change::Load)
         && path
             .symlink_metadata()
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
     {
-        return Ok(Items::new());
+        return Ok(Update {
+            items: Items::new(),
+            warning: None,
+        });
     }
     if !folders::check_directory(path, matches!(change, Change::Add(_))) {
         return Err(STORAGE);
@@ -130,7 +166,7 @@ fn with_lock(
     change: Change,
     now: i64,
     deliver: impl FnMut(&Item) -> bool,
-) -> Result<Items> {
+) -> Result<Update> {
     dir.try_lock().map_err(|_| "Reminders busy. Try again.")?;
     let result = apply(&dir, change, now, deliver);
     // Closing just our copy leaves flock held until a concurrent fork execs.
@@ -143,8 +179,9 @@ fn apply(
     change: Change,
     now: i64,
     mut deliver: impl FnMut(&Item) -> bool,
-) -> Result<Items> {
+) -> Result<Update> {
     let mut items = read(dir)?;
+    let mut warning = None;
     let count = items.len();
     match change {
         Change::Load => (),
@@ -166,29 +203,38 @@ fn apply(
             items.remove(&item);
         }
         Change::Due => {
-            // Keep a separate, bounded inbox for delivered reminders, including
-            // silent delivery. Commit before removing anything from the schedule.
-            const INBOX: &str = "reminder-inbox.json";
-            let mut inbox = read_named(dir, INBOX)?;
+            let mut inbox = delivery_inbox(dir, &mut warning);
             while let Some(item) = items.first() {
-                if item.0 > now || !deliver(item) {
+                // A saved receipt survives a restart after a failed schedule
+                // update. The controller also tracks receipts in memory.
+                let recorded = inbox.as_ref().is_some_and(|rows| rows.contains(item));
+                if item.0 > now || (!recorded && !deliver(item)) {
                     break;
                 }
-                inbox.insert(item.clone());
-                if inbox.len() > MAX {
-                    inbox.pop_first();
+                if let Some(rows) = inbox.as_mut() {
+                    rows.insert(item.clone());
+                    if rows.len() > MAX {
+                        rows.pop_first();
+                    }
                 }
                 items.pop_first();
             }
-            if items.len() != count {
-                save_named(dir, INBOX, &inbox)?;
+            if items.len() != count
+                && let Some(rows) = inbox
+                && save_named(dir, INBOX, &rows).is_err()
+            {
+                // Still commit the schedule so a history failure alone cannot replay a notification.
+                warning = Some(INBOX_UNAVAILABLE);
             }
         }
     }
     if count != items.len() {
         save(dir, &items)?;
     }
-    Ok(items)
+    if let Some(message) = warning {
+        tracing::warn!(message);
+    }
+    Ok(Update { items, warning })
 }
 
 #[cfg(test)]
@@ -199,6 +245,122 @@ mod tests {
         os::unix::fs::{MetadataExt, symlink},
     };
     const NOW: i64 = 1_800_000_000;
+
+    #[test]
+    fn broken_inbox_does_not_block_delivery_or_replace_unsafe_files() {
+        for unsafe_path in [false, true] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let dir = tmp.path();
+            let item = (NOW + 60, "One".into());
+            transact(dir, Change::Add(item.clone()), NOW, |_| false).expect("add");
+            let path = dir.join("reminder-inbox.json");
+            if unsafe_path {
+                symlink("other", &path).expect("link");
+            } else {
+                use std::os::unix::fs::PermissionsExt;
+                fs::write(&path, "broken").expect("write");
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("mode");
+            }
+            let mut attempts = 0;
+            let outcome = transact(dir, Change::Due, NOW + 60, |_| {
+                attempts += 1;
+                true
+            });
+            assert_eq!(attempts, 1);
+            assert_eq!(
+                outcome.expect("delivery").warning,
+                Some(if unsafe_path {
+                    INBOX_UNAVAILABLE
+                } else {
+                    INBOX_REPAIRED
+                })
+            );
+            transact(dir, Change::Due, NOW + 120, |_| panic!("duplicate")).expect("retry");
+            if unsafe_path {
+                assert!(path.is_symlink() && !dir.join("other").exists());
+            } else {
+                let fd = File::open(dir).expect("dir");
+                assert_eq!(
+                    read_named(&fd, "reminder-inbox.json").expect("new inbox"),
+                    Items::from([item])
+                );
+                assert_eq!(
+                    fs::read(dir.join("reminder-inbox.json.invalid")).expect("preserved"),
+                    b"broken"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unsafe_inbox_and_prior_backup_are_never_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        for mode in [0o600, 0o644] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let dir = tmp.path();
+            let path = dir.join(INBOX);
+            let previous = dir.join("reminder-inbox.json.invalid");
+            if mode == 0o600 {
+                fs::write(&previous, "previous").expect("old backup");
+            }
+            fs::write(&path, "broken").expect("write");
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("mode");
+            transact(dir, Change::Add((NOW + 60, "One".into())), NOW, |_| false).expect("add");
+            let mut attempts = 0;
+            let result = transact(dir, Change::Due, NOW + 60, |_| {
+                attempts += 1;
+                true
+            })
+            .expect("delivery");
+            assert_eq!(attempts, 1);
+            assert!(result.items.is_empty());
+            assert_eq!(result.warning, Some(INBOX_UNAVAILABLE));
+            assert_eq!(fs::read(&path).expect("original"), b"broken");
+            if mode == 0o600 {
+                assert_eq!(fs::read(&previous).expect("backup"), b"previous");
+            } else {
+                assert!(!previous.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn inbox_write_failure_does_not_replay_on_restart() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        transact(dir, Change::Add((NOW + 60, "One".into())), NOW, |_| false).expect("add");
+        let path = dir.join("reminder-inbox.json");
+        let first = transact(dir, Change::Due, NOW + 60, |_| {
+            fs::create_dir(&path).expect("prevent inbox replacement");
+            true
+        });
+        fs::remove_dir(&path).expect("repair");
+        transact(dir, Change::Due, NOW + 61, |_| panic!("duplicate")).expect("retry");
+        assert_eq!(
+            first.expect("schedule saved").warning,
+            Some(INBOX_UNAVAILABLE)
+        );
+    }
+
+    #[test]
+    fn saved_receipt_survives_a_failed_schedule_update() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        let item = (NOW + 60, "One".into());
+        transact(dir, Change::Add(item), NOW, |_| false).expect("add");
+        let file = dir.join(FILE);
+        let old = dir.join("old");
+        let first = transact(dir, Change::Due, NOW + 60, |_| {
+            fs::rename(&file, &old).expect("keep old schedule");
+            fs::create_dir(&file).expect("prevent replacement");
+            true
+        });
+        assert!(first.is_err());
+        fs::remove_dir(&file).expect("repair");
+        fs::rename(&old, &file).expect("restore old schedule");
+        let retry = transact(dir, Change::Due, NOW + 61, |_| panic!("duplicate")).expect("retry");
+        assert!(retry.items.is_empty());
+    }
 
     #[test]
     fn persists_sorted_and_only_removes_acknowledged_reminders() {
@@ -216,11 +378,18 @@ mod tests {
                 & 0o777,
             0o600
         );
-        assert_eq!(change(Change::Load).expect("reload").first(), Some(&first));
+        assert_eq!(
+            change(Change::Load).expect("reload").items.first(),
+            Some(&first)
+        );
         assert!(change(Change::Add(first.clone())).is_err());
         assert!(change(Change::Add((NOW, "Past".into()))).is_err());
         assert!(change(Change::Add((NOW + 60, "  ".into()))).is_err());
-        let due = |at, accept| transact(dir, Change::Due, at, |_| accept).expect("due");
+        let due = |at, accept| {
+            transact(dir, Change::Due, at, |_| accept)
+                .expect("due")
+                .items
+        };
         assert_eq!(due(NOW + 59, true).len(), 2);
         assert_eq!(due(NOW + 60, false).len(), 2);
         assert_eq!(due(NOW + 61, true).first(), Some(&last));
@@ -228,7 +397,7 @@ mod tests {
         let inbox = read_named(&dir_fd, "reminder-inbox.json").expect("delivered inbox");
         assert_eq!(inbox, Items::from([first]));
         change(Change::Remove(last)).expect("remove");
-        assert!(change(Change::Load).expect("empty").is_empty());
+        assert!(change(Change::Load).expect("empty").items.is_empty());
     }
 
     #[test]
