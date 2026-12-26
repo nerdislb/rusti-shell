@@ -629,10 +629,13 @@ esac
             assert_bar_36(f"after opening {title}")
 
         # 2. Immediate pointer & keyboard input release during 160 ms exit animations (Control Center AND Launcher).
-        for surface, namespace, status_field, toggle_args in (
+        # A quick close can land on either side of the next Wayland frame.
+        # Repeat without pausing before close so the first frame is tested.
+        release_cases = (
             ("control-center", "rusti-popup", "control_center_open", ("toggle", "control-center")),
             ("launcher", "rusti-launcher", "launcher_mode", ("toggle", "launcher", "--mode", "apps")),
-        ):
+        )
+        for surface, namespace, status_field, toggle_args in release_cases * 3:
             if focused_window_title() != "RightWin":
                 run("umbriel", "msg", "window-focus-right")
             until(lambda: focused_window_title() == "RightWin", f"focus RightWin before {surface} release test")

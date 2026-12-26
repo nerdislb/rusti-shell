@@ -83,7 +83,8 @@ pub struct AudioState {
     pub default_sink: String,
     pub volume_percent: u16,
     pub muted: bool,
-    pub mic_muted: bool,
+    /// Only report a mute state when the default input answered the query.
+    pub mic_muted: Option<bool>,
     pub sinks: Vec<AudioSink>,
     pub streams: Vec<AudioStream>,
 }

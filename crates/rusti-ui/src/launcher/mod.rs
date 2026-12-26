@@ -2,6 +2,7 @@
 mod agents;
 mod backend;
 mod clipboard;
+pub(crate) mod colors;
 mod files;
 pub(crate) mod folders;
 pub mod model;
@@ -1389,20 +1390,26 @@ impl Palette {
             self.ui.clear_preview();
         }
         self.ui.text.set_label("");
+        let projects = self.projects.borrow();
+        colors::apply(&self.ui.preview, None);
         let preview_payload = self.items(|items| {
             for (i, row) in self.ui.rows.iter().enumerate() {
                 let idx = self.offset() + i;
-                row.update(
-                    hits.get(idx).map(|&j| &items[j]),
-                    idx == cursor,
-                    split,
-                    self.is_combined(),
+                let item = hits.get(idx).map(|&j| &items[j]);
+                colors::apply(
+                    &row.button,
+                    item.and_then(|it| colors::project(&self.config, &projects, &it.target)),
                 );
+                row.update(item, idx == cursor, split, self.is_combined());
             }
             if !split {
                 return None;
             }
             let item = &items[hits[cursor]];
+            colors::apply(
+                &self.ui.preview,
+                colors::project(&self.config, &projects, &item.target),
+            );
             let label = if matches!(&item.target, Target::Note { .. }) && !item.detail.is_empty() {
                 format!("{}\n\n{}", item.name, item.detail)
             } else {
@@ -1414,6 +1421,7 @@ impl Palette {
             };
             Some((label, wallpaper_path))
         });
+        drop(projects);
         drop(hits);
         if let Some(Target::Project {
             path,
@@ -1631,6 +1639,16 @@ impl Palette {
                 SystemAction::ToggleCaffeine => UiAction::Service(ServiceCommand::ToggleCaffeine),
                 SystemAction::ToggleLidAwake => UiAction::Service(ServiceCommand::ToggleLidAwake),
                 SystemAction::ToggleControlCenter => UiAction::ToggleControlCenter,
+                SystemAction::ToggleOverview => {
+                    if !self.previews.allowed() {
+                        self.feedback.set(true);
+                        self.ui
+                            .status
+                            .set_label("Workspace overview unavailable while previews are off");
+                        return;
+                    }
+                    UiAction::ToggleOverview
+                }
                 SystemAction::Reload => UiAction::ReloadConfig,
             };
             if self.ui_action_tx.try_send(ui_action).is_err() {

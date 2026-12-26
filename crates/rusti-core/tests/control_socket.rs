@@ -123,6 +123,7 @@ async fn test_control_roundtrip_status_and_reload() {
                 | ControlRequest::WallpaperFavoriteToggle { .. }
                 | ControlRequest::Reload
                 | ControlRequest::ToggleBar
+                | ControlRequest::ToggleOverview
                 | ControlRequest::ToggleControlCenter
                 | ControlRequest::ToggleCaffeine
                 | ControlRequest::ToggleLidAwake
@@ -593,6 +594,7 @@ async fn test_m2_control_requests_and_status_flags_roundtrip() {
     assert!(!decoded_m1.caffeine_active);
     assert!(!decoded_m1.lid_awake_active);
     assert!(!decoded_m1.control_center_open);
+    assert!(!decoded_m1.overview_open);
 
     // Wire-format check for new ControlRequest & OsdAction variants.
     assert_eq!(
@@ -683,6 +685,7 @@ async fn test_m2_control_requests_and_status_flags_roundtrip() {
                 | ControlRequest::NotificationClear
                 | ControlRequest::Osd { .. }
                 | ControlRequest::ToggleBar
+                | ControlRequest::ToggleOverview
                 | ControlRequest::WidgetSet { .. }
                 | ControlRequest::ExportTheme
                 | ControlRequest::ApplyWallpaperAccent { .. }
@@ -705,6 +708,7 @@ async fn test_m2_control_requests_and_status_flags_roundtrip() {
 
     let requests = vec![
         ControlRequest::ToggleControlCenter,
+        ControlRequest::ToggleOverview,
         ControlRequest::ToggleCaffeine,
         ControlRequest::ToggleLidAwake,
         ControlRequest::Osd {
@@ -747,6 +751,7 @@ async fn test_m2_control_requests_and_status_flags_roundtrip() {
         seen,
         vec![
             ControlRequest::ToggleControlCenter,
+            ControlRequest::ToggleOverview,
             ControlRequest::ToggleCaffeine,
             ControlRequest::ToggleLidAwake,
             ControlRequest::Osd {

@@ -45,7 +45,8 @@ pub enum UiAction {
     Widget(String, crate::widget::Action),
     /// Toggle the Control Center popup anchored to the bar.
     ToggleControlCenter,
-    Desk,
+    ToggleOverview,
+    Desk(Option<&'static str>),
     Notification(rusti_services::notifications::NotificationCommand),
     History(bool),
     /// Toggle the Calendar popup anchored to the clock.
@@ -79,8 +80,8 @@ pub enum UiAction {
     ReloadConfig,
     /// Acknowledge the normal live reload after a Settings write.
     SettingsSaved(async_channel::Sender<bool>),
-    /// Toggle the launcher on its list of coding agents.
-    ToggleAgents,
+    /// Open the launcher at the requested built-in page.
+    OpenLauncher(rusti_core::control::LauncherMode),
     /// Focus the configured window after an agent was shown in it.
     FocusAgentWindow,
     /// Refresh the recording indicator on every bar.
@@ -483,6 +484,7 @@ pub struct BarWindow {
     recording_label: Label,
     output_name: String,
     bar_config: BarConfig,
+    project_colors: crate::launcher::colors::Colors,
     dock_config: DockConfig,
     audio_step_percent: u8,
     action_tx: async_channel::Sender<UiAction>,
@@ -491,6 +493,7 @@ pub struct BarWindow {
     agents: Vec<crate::agents::BarView>,
     clock_widgets: Vec<ClockWidgets>,
     workspace_containers: Vec<GtkBox>,
+    overview_buttons: Vec<Button>,
     workspace_icons: Rc<RefCell<HashMap<String, Vec<String>>>>,
     pub(crate) previews: Rc<crate::dock::previews::Previews>,
     dock_containers: Vec<DockContainer>,
@@ -601,6 +604,7 @@ impl BarWindow {
             },
             output_name,
             bar_config: config.bar.clone(),
+            project_colors: crate::launcher::colors::collect(&config.launcher),
             dock_config: config.dock.clone(),
             audio_step_percent: config.services.audio_step_percent,
             action_tx,
@@ -609,6 +613,7 @@ impl BarWindow {
             agents: Vec::new(),
             clock_widgets: Vec::new(),
             workspace_containers: Vec::new(),
+            overview_buttons: Vec::new(),
             workspace_icons: Rc::default(),
             previews: Rc::default(),
             dock_containers: Vec::new(),
@@ -685,6 +690,7 @@ impl BarWindow {
             &config.bar.groups,
         );
         self.bar_config = config.bar.clone();
+        self.project_colors = crate::launcher::colors::collect(&config.launcher);
         self.dock_config = config.dock.clone();
         self.audio_step_percent = config.services.audio_step_percent;
         self.icon_cache.clear();
@@ -791,6 +797,23 @@ impl BarWindow {
         remember_services(&mut self.last_services, state, any_changed);
     }
 
+    pub(crate) fn sync_overview(&self, open: bool, allowed: bool) {
+        let hint = if open {
+            "Close workspace overview"
+        } else if allowed {
+            "Workspace overview · Drag windows between workspaces"
+        } else {
+            "Workspace overview unavailable while previews are off"
+        };
+        for button in &self.overview_buttons {
+            set_css_class_active(button, "focused", open);
+            button.set_sensitive(open || allowed);
+            if button.tooltip_text().as_deref() != Some(hint) {
+                button.set_tooltip_text(Some(hint));
+            }
+        }
+    }
+
     pub(crate) fn set_presenting(&self, active: bool) {
         for clock in &self.clock_widgets {
             if clock.privacy.set_presenting(active) {
@@ -890,6 +913,7 @@ impl BarWindow {
         self.agents.clear();
         self.clock_widgets.clear();
         self.workspace_containers.clear();
+        self.overview_buttons.clear();
         self.dock_containers.clear();
         self.status_widgets.clear();
         self.metrics_widgets.clear();
@@ -1074,6 +1098,14 @@ impl BarWindow {
 
                 container.append(&ws_box);
                 self.workspace_containers.push(ws_box);
+
+                let icon = Image::from_icon_name("view-paged-symbolic");
+                icon.set_pixel_size(16);
+                let overview = build_compact_button(&icon, &["workspace", "workspace-overview"]);
+                let tx = self.action_tx.clone();
+                overview.connect_clicked(move |_| send_ui_action(&tx, UiAction::ToggleOverview));
+                container.append(&overview);
+                self.overview_buttons.push(overview);
             }
             ModuleId::Dock => {
                 let dock_box = GtkBox::new(Orientation::Vertical, 2);
@@ -1709,10 +1741,16 @@ impl BarWindow {
             }
             clear_box(ws_box);
             for ws in workspaces {
-                let button = Button::with_label(&ws.label);
+                let short: String = ws.label.chars().take(2).collect();
+                let button = Button::with_label(&short);
                 button.set_has_frame(false);
                 button.set_focusable(false);
                 button.add_css_class("workspace");
+                if let Some(label) = button.child().and_downcast::<Label>() {
+                    label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                    label.set_max_width_chars(2);
+                }
+                crate::launcher::colors::apply(&button, self.project_colors.get(&ws.name).copied());
                 update_workspace(&button, ws);
                 let previews = self.workspace_icons.clone();
                 let id = ws.id.clone();
@@ -2053,7 +2091,11 @@ fn workspace_preview_icons(apps: &[String], desktop_index: &DesktopIndex) -> Vec
 fn same_workspace_buttons(old: &[WorkspaceView], new: &[WorkspaceView]) -> bool {
     old.len() == new.len()
         && old.iter().zip(new).all(|(a, b)| {
-            a.id == b.id && a.output == b.output && a.index == b.index && a.label == b.label
+            a.id == b.id
+                && a.output == b.output
+                && a.index == b.index
+                && a.label == b.label
+                && a.name == b.name
         })
 }
 

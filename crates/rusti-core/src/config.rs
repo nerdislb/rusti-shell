@@ -41,6 +41,7 @@ pub enum ConfigError {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub control_center: crate::panel::Panel,
     pub appearance: AppearanceConfig,
     pub laptop: LaptopConfig,
     pub battery: BatteryConfig,
@@ -402,6 +403,7 @@ fn validate_search_dirs<'de, D: Deserializer<'de>>(
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LauncherConfig {
+    pub project_colors: std::collections::BTreeMap<String, crate::panel::ProjectColor>,
     pub wallpaper_dir: PathBuf,
     pub wallpaper_command: Vec<String>,
     /// Derive contrast-checked accent colors automatically when applying a wallpaper.

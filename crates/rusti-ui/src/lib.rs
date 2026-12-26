@@ -17,6 +17,7 @@ mod monitor;
 pub mod motion;
 pub mod notifications;
 pub mod osd;
+mod overview;
 pub mod popup;
 mod profiles;
 mod reminders;

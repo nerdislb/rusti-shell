@@ -1149,7 +1149,7 @@ impl StyleBundle {
 /// Explicitly excludes `.rusti-popup-backdrop` and all transparent outer shell
 /// windows so Wayland `ext_background_effect_v1` blurs only the panel regions.
 pub const NATIVE_BLUR_CSS: &str = "\
-.rusti-bar { backdrop-filter: blur(12px); }\n\
+.rusti-bar .bar-root { backdrop-filter: blur(12px); }\n\
 .rusti-popup { backdrop-filter: blur(12px); }\n\
 .rusti-launcher .palette { backdrop-filter: blur(12px); }\n\
 .rusti-osd { backdrop-filter: blur(12px); }\n\
@@ -1240,6 +1240,7 @@ fn compose_css_for_gtk_minor(
     out.push_str(palette_css);
     out.push('\n');
     out.push_str(overview_css);
+    crate::launcher::colors::css(&mut out);
     // A layer rule alone is not enough on GTK 4.24+: GTK must also mark each
     // panel's Wayland background-effect region. Emit after built-in panel rules
     // and strictly before user overrides, while keeping older CSS parsers clean.

@@ -154,6 +154,7 @@ pub enum ControlRequest {
         expect: Option<String>,
     },
     ToggleControlCenter,
+    ToggleOverview,
     ToggleCaffeine,
     ToggleLidAwake,
     ToggleDnd,
@@ -209,6 +210,8 @@ pub struct StatusReport {
     pub lid_awake_active: bool,
     #[serde(default)]
     pub control_center_open: bool,
+    #[serde(default)]
+    pub overview_open: bool,
     #[serde(default)]
     pub launcher_mode: Option<LauncherMode>,
     #[serde(default)]

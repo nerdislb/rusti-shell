@@ -155,7 +155,12 @@ impl BarView {
             .build();
         let tx = tx.clone();
         button.connect_clicked(move |_| {
-            if tx.try_send(UiAction::ToggleAgents).is_err() {
+            if tx
+                .try_send(UiAction::OpenLauncher(
+                    rusti_core::control::LauncherMode::Agents,
+                ))
+                .is_err()
+            {
                 tracing::warn!("failed to queue UI action from agents module");
             }
         });

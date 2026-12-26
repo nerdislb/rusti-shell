@@ -198,6 +198,7 @@ pub(super) fn combined<'a>(
             Target::File(_) => 1,
             Target::System(
                 SystemAction::ToggleControlCenter
+                | SystemAction::ToggleOverview
                 | SystemAction::ToggleFocus
                 | SystemAction::ToggleDnd
                 | SystemAction::ToggleCaffeine,
@@ -293,6 +294,20 @@ mod tests {
             ["Projekplan", "Projekplaner", "Tab", "Projektplan"]
         );
         assert_eq!(rank(&rows, "tab projekplan"), [1]);
+    }
+
+    #[test]
+    fn overview_is_searchable_by_action_and_workspace_name() {
+        let items = sources::system_action_items();
+        for q in ["overview", "workspaces", "übersicht", "verschieben"] {
+            assert!(
+                combined(q, items.iter(), None).iter().any(|item| matches!(
+                    item.target,
+                    Target::System(SystemAction::ToggleOverview)
+                )),
+                "{q}"
+            );
+        }
     }
 
     #[test]

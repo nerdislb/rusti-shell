@@ -1,4 +1,5 @@
 //! On-demand Control Center editor. Only Apply hands a draft to the writer.
+mod panel;
 mod store;
 
 use crate::bar::{UiAction, resolve_section_modules};
@@ -377,12 +378,18 @@ async fn apply(
     }
 }
 
+#[derive(Clone)]
+enum Page {
+    General(RecentApps),
+    Panel,
+}
+
 fn load(
     body: &Row,
     footer: &Row,
     runtime: Handle,
     tx: Sender<UiAction>,
-    recent: RecentApps,
+    page: Page,
     message: &'static str,
 ) {
     for container in [body, footer] {
@@ -420,7 +427,10 @@ fn load(
             edits: Default::default(),
             apply: save.downgrade(),
         };
-        populate(&form, &snap.config, &draft, &recent);
+        match &page {
+            Page::General(recent) => populate(&form, &snap.config, &draft, recent),
+            Page::Panel => panel::populate(&form, &snap.config, &draft),
+        }
         status.set_text(message);
         let snapshot = RefCell::new(Some(snap));
         save.connect_clicked(move |button| {
@@ -441,7 +451,7 @@ fn load(
                 body.clone(),
                 footer.clone(),
             );
-            let recent = recent.clone();
+            let page = page.clone();
             glib::spawn_future_local(async move {
                 let result = apply(runtime.clone(), tx.clone(), snap, changes).await;
                 if status.parent().is_none() {
@@ -450,7 +460,7 @@ fn load(
                 match result {
                     Ok(()) => {
                         if let (Some(b), Some(f)) = (body.upgrade(), footer.upgrade()) {
-                            load(&b, &f, runtime, tx, recent, "Settings applied.");
+                            load(&b, &f, runtime, tx, page, "Settings applied.");
                         }
                     }
                     Err(err) => {
@@ -478,9 +488,28 @@ pub(crate) fn attach(
             &footer,
             runtime.clone(),
             tx.clone(),
-            recent.clone(),
+            Page::General(recent.clone()),
             "Back discards unsaved changes.",
         )
     });
     apps
+}
+
+pub(crate) fn attach_panel(
+    link: &Button,
+    body: Row,
+    footer: Row,
+    runtime: Handle,
+    tx: Sender<UiAction>,
+) {
+    link.connect_clicked(move |_| {
+        load(
+            &body,
+            &footer,
+            runtime.clone(),
+            tx.clone(),
+            Page::Panel,
+            "Back discards unsaved changes.",
+        )
+    });
 }

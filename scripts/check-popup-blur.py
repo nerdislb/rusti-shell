@@ -141,7 +141,7 @@ def verify_fixtures_only():
     default_bar_css = extract_rust_str_const(css_rs, "DEFAULT_BAR_CSS")
     blur_block = extract_rust_str_const(css_rs, "NATIVE_BLUR_CSS")
     for expected in (
-        ".rusti-bar { backdrop-filter: blur(12px); }",
+        ".rusti-bar .bar-root { backdrop-filter: blur(12px); }",
         ".rusti-popup { backdrop-filter: blur(12px); }",
         ".rusti-launcher .palette { backdrop-filter: blur(12px); }",
         ".rusti-osd { backdrop-filter: blur(12px); }",

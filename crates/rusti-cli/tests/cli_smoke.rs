@@ -228,6 +228,7 @@ fn test_cli_roundtrip_status_toggle_reload_and_quit() {
         ControlRequest::Status => ControlResponse::Status(report_for_server.clone()),
         ControlRequest::ToggleBar
         | ControlRequest::ToggleControlCenter
+        | ControlRequest::ToggleOverview
         | ControlRequest::ToggleCaffeine
         | ControlRequest::ToggleLidAwake
         | ControlRequest::ToggleLauncher { .. }
@@ -383,6 +384,7 @@ fn test_cli_m2_toggle_and_osd_subcommands_roundtrip() {
             &["toggle", "control-center"],
             ControlRequest::ToggleControlCenter,
         ),
+        (&["toggle", "overview"], ControlRequest::ToggleOverview),
         (&["toggle", "caffeine"], ControlRequest::ToggleCaffeine),
         (&["toggle", "lid-awake"], ControlRequest::ToggleLidAwake),
         (

@@ -118,6 +118,8 @@ enum ToggleTarget {
     },
     /// Toggle left bar visibility.
     Bar,
+    /// Show or close the workspace overview. Drag windows between workspaces.
+    Overview,
     /// Toggle the Control Center popup.
     ControlCenter,
     /// Toggle the logind idle inhibitor.
@@ -259,6 +261,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     minutes: None,
                 },
                 ToggleTarget::Bar => ControlRequest::ToggleBar,
+                ToggleTarget::Overview => ControlRequest::ToggleOverview,
                 ToggleTarget::ControlCenter => ControlRequest::ToggleControlCenter,
                 ToggleTarget::Caffeine => ControlRequest::ToggleCaffeine,
                 ToggleTarget::LidAwake => ControlRequest::ToggleLidAwake,
@@ -378,6 +381,11 @@ fn format_status_human(report: &StatusReport) -> String {
         "off"
     };
 
+    let overview = if report.overview_open {
+        "open"
+    } else {
+        "closed"
+    };
     let desktop = report.desktop.map(|d| {
         let focus = if d.focus { "on" } else { "off" };
         let duration = d.remaining_secs
@@ -399,6 +407,7 @@ fn format_status_human(report: &StatusReport) -> String {
          caffeine: {caffeine_line}\n\
          lid-awake: {lid_awake_line}\n\
          control center: {control_center_line}\n\
+         overview: {overview}\n\
          launcher: {launcher_line}\n\
          wallpaper rotation: {rotation_line}\n\
          notifications available: {}\n\

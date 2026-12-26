@@ -78,6 +78,7 @@ struct DaemonState {
     desktop_index: DesktopIndex,
     dock_pins: DockPinStore,
     compositor: CompositorState,
+    overview: crate::overview::Controller,
     services: ServicesState,
     laptop: crate::laptop::Controller,
     battery: crate::battery::Controller,
@@ -145,6 +146,7 @@ impl DaemonState {
             caffeine_active: self.services.inhibitors.caffeine,
             lid_awake_active: self.services.inhibitors.lid_awake,
             control_center_open: self.control_center.is_open(),
+            overview_open: self.compositor.overview().open,
             launcher_mode: self.launcher.mode(),
             notifications_available: notifications.available,
             dnd_active: notifications.dnd,
@@ -426,6 +428,12 @@ impl DaemonState {
                 && !presenting
                 && !self.profiles.private(),
         );
+        let allowed = self.dock_menu.previews.allowed();
+        let overview = self.compositor.overview();
+        self.overview.sync(overview, allowed);
+        for (_, bar) in &self.bars {
+            bar.sync_overview(overview.open, allowed);
+        }
         self.notification_client.set_presenting(presenting);
         let monitor = self.active_monitor().filter(|_| !presenting);
         self.toasts.sync(
@@ -449,7 +457,18 @@ impl DaemonState {
         });
     }
 
+    fn toggle_overview(&self, reply: Option<oneshot::Sender<ControlResponse>>) {
+        let open = self.compositor.overview().open;
+        let allowed = self.dock_menu.previews.allowed();
+        if !open && allowed {
+            self.close_all_popups();
+        }
+        self.overview.toggle(open, allowed, reply);
+    }
+
     fn toggle_control_center(&self) {
+        self.control_center
+            .set_panel(&self.config_store.config().control_center);
         let opening = !self.control_center.is_open();
         self.launcher.hide();
         self.tray_menu.close();
@@ -617,6 +636,7 @@ impl DaemonState {
         self.sync_agents();
 
         self.control_center.set_bar_width(bar_width);
+        self.control_center.set_panel(&config.control_center);
         self.calendar.set_bar_width(bar_width);
         self.widget_dashboard.set_bar_width(bar_width);
         self.widget_dashboard.set_update_command(&config);
@@ -899,6 +919,8 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
 
     let backdrop = PopupBackdrop::new(app);
     let dock_menu = DockMenuHost::new();
+    let overview =
+        crate::overview::Controller::new(ctx.launcher_client.clone(), ctx.runtime.clone());
     let launcher = crate::launcher::Launcher::new(
         app,
         backdrop.clone(),
@@ -959,6 +981,7 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
         desktop_index,
         dock_pins,
         compositor: CompositorState::new(),
+        overview,
         services: ServicesState::default(),
         laptop: Default::default(),
         battery: Default::default(),
@@ -1162,13 +1185,14 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                     st.control_center.show_history(show, &st.services);
                 }
                 UiAction::Notification(cmd) => state_for_ui_actions.borrow().send_notification(cmd),
-                UiAction::Desk => {
+                UiAction::Desk(page) => {
                     let st = state_for_ui_actions.borrow();
                     if st.control_center.is_open() {
                         st.toggle_control_center();
                     }
-                    st.runtime.spawn(async {
+                    st.runtime.spawn(async move {
                         if !tokio::process::Command::new("rusti-desk")
+                            .args(page)
                             .stderr(std::process::Stdio::null())
                             .stdout(std::process::Stdio::null())
                             .status()
@@ -1178,6 +1202,9 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                             tracing::warn!("Rusti Desk unavailable");
                         }
                     });
+                }
+                UiAction::ToggleOverview => {
+                    state_for_ui_actions.borrow().toggle_overview(None);
                 }
                 UiAction::ToggleControlCenter => {
                     state_for_ui_actions.borrow().toggle_control_center();
@@ -1258,16 +1285,13 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                     spawn_wallpaper_accent_update(&state_for_ui_actions, path, None, None);
                 }
                 UiAction::ReloadConfig => spawn_reload(&state_for_ui_actions, true, None),
-                UiAction::ToggleAgents => {
-                    // Same path as `rustictl toggle launcher --mode agents`.
-                    let request = ControlRequest::ToggleLauncher {
-                        mode: rusti_core::control::LauncherMode::Agents,
-                    };
+                UiAction::OpenLauncher(mode) => {
+                    let request = ControlRequest::ToggleLauncher { mode };
                     if control_tx
                         .try_send((request, oneshot::channel().0))
                         .is_err()
                     {
-                        tracing::warn!("failed to open the agent list");
+                        tracing::warn!("failed to open the launcher");
                     }
                 }
                 UiAction::FocusAgentWindow => {
@@ -1579,6 +1603,9 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                     st.profiles.toggle_bar();
                     st.update_bar_visibility();
                     let _ = reply_tx.send(ControlResponse::Ok);
+                }
+                ControlRequest::ToggleOverview => {
+                    state_for_control.borrow().toggle_overview(Some(reply_tx));
                 }
                 ControlRequest::ToggleControlCenter => {
                     state_for_control.borrow().toggle_control_center();

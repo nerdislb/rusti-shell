@@ -4,6 +4,13 @@ See the [roadmap](ROADMAP.md) for planned work. Entries below describe changes a
 
 ## Unreleased
 
+- Customize up to twelve Control Center tiles with the pencil button. Reorder shortcuts, restore defaults and save named Focus, Quiet and Caffeine timers.
+- Match named project workspaces to launcher results and previews with automatic or hand-picked colors.
+- Show an unavailable microphone when its mute state cannot be read.
+- Release popup input and the backdrop in the same frame so a fading launcher cannot steal the next click.
+- Open Umbriel's workspace overview from the bar, launcher or `rustictl toggle overview` and drag windows between workspaces. Rusti's controls respect the live preview settings.
+- Clip native background blur to the rounded Ink bar, keeping the six-pixel gaps clear.
+
 ## 0.3.0-beta.1 · Local build · 2026-12-23
 
 - [Rusti Desk](docs/desk.md) opens from the Control Center. Today, Agents, Projects, Clipboard, Shortcuts and Settings run on demand.

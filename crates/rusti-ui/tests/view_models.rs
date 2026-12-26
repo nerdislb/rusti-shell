@@ -1022,7 +1022,7 @@ fn test_project_status_icons_hides_absent_battery_and_formats_compact_indicators
             default_sink: "alsa_output.0".to_owned(),
             volume_percent: 75,
             muted: true,
-            mic_muted: false,
+            mic_muted: Some(false),
             sinks: Vec::new(),
             streams: Vec::new(),
         }),
@@ -1869,7 +1869,7 @@ fn test_project_audio_panel_distinguishes_active_sink_unplugged_outputs_and_non_
         default_sink: "bluez_output.AA_BB.1".to_owned(),
         volume_percent: 60,
         muted: false,
-        mic_muted: false,
+        mic_muted: Some(false),
         sinks: vec![
             AudioSink {
                 index: 54,
@@ -1945,7 +1945,7 @@ fn test_osd_payload_for_audio_and_brightness_clamps_and_handles_missing_backligh
             default_sink: "alsa_output.main".to_owned(),
             volume_percent: 50,
             muted: false,
-            mic_muted: false,
+            mic_muted: Some(false),
             sinks: Vec::new(),
             streams: Vec::new(),
         }),
@@ -2009,7 +2009,7 @@ fn test_osd_payload_for_audio_and_brightness_clamps_and_handles_missing_backligh
             muted: false,
         }
     );
-    state.audio.as_mut().expect("audio present").mic_muted = true;
+    state.audio.as_mut().expect("audio present").mic_muted = Some(true);
     let mic_muted = project_osd_payload(OsdAction::MicMute, &state, 100);
     assert_eq!(
         mic_muted,
@@ -2019,6 +2019,13 @@ fn test_osd_payload_for_audio_and_brightness_clamps_and_handles_missing_backligh
             fraction: None,
             muted: true,
         }
+    );
+
+    // A working output does not imply a known or unmuted microphone.
+    state.audio.as_mut().expect("audio present").mic_muted = None;
+    assert_eq!(
+        project_osd_payload(OsdAction::MicMute, &state, 100).label,
+        "Audio unavailable"
     );
 
     // Missing audio backend degrades gracefully without panicking.

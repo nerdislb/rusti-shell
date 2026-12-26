@@ -196,3 +196,59 @@
     background: alpha(@rusti_accent, 0.3);
 }
 .rusti-calendar .reminder-status { color: @rusti_fg; font-size: 11px; }
+
+/* Customize uses the current theme even when the toolkit defaults to light. */
+.rusti-control-center .cc-customize-page button.cc-add-control,
+.rusti-control-center .cc-customize-page button.cc-reset-panel,
+.rusti-control-center .cc-customize-page button.cc-add-timer,
+.rusti-control-center .cc-customize-page .cc-tabs button,
+.rusti-control-center .cc-customize-page .cc-auto-color,
+.rusti-control-center .cc-customize-page dropdown button,
+.rusti-control-center .cc-customize-page spinbutton,
+.rusti-control-center .cc-customize-page entry {
+    background: alpha(@rusti_fg, 0.075);
+    color: @rusti_fg;
+    border: 1px solid alpha(@rusti_fg, 0.08);
+    border-radius: 9px;
+    font-size: 13px;
+    text-shadow: none;
+    box-shadow: none;
+}
+.rusti-control-center .cc-customize-page spinbutton button {
+    background: transparent;
+    color: @rusti_fg;
+    border-color: alpha(@rusti_fg, 0.1);
+    box-shadow: none;
+}
+.rusti-control-center .cc-customize-page entry placeholder { color: @rusti_muted; }
+.rusti-control-center .cc-customize-page .cc-tabs button:checked,
+.rusti-control-center .cc-customize-page button.cc-add-timer,
+.rusti-control-center .cc-customize-page button.cc-apply:not(:disabled),
+.rusti-control-center .cc-customize-page button.cc-auto-color:checked {
+    background: alpha(@rusti_accent, 0.22);
+    color: @rusti_accent;
+    font-weight: 650;
+    border-color: alpha(@rusti_accent, 0.26);
+}
+.rusti-control-center .cc-customize-page button.cc-icon-btn {
+    min-width: 24px; min-height: 24px; padding: 2px;
+}
+.rusti-control-center .cc-customize-page .cc-add-control { padding: 5px 8px; }
+.rusti-control-center .cc-customize-page button:disabled { opacity: 0.48; }
+.rusti-control-center .cc-customize-page button:not(.cc-swatch):hover {
+    background: alpha(@rusti_accent, 0.16);
+}
+.rusti-control-center .cc-customize-page .cc-toggle-title { font-size: 13px; }
+.rusti-control-center .cc-customize-page .cc-toggle-sub { font-size: 12px; }
+.rusti-control-center .cc-customize-page .cc-section-title { color: @rusti_muted; font-size: 12px; }
+.rusti-control-center .cc-swatch {
+    min-width: 24px; min-height: 24px;
+    padding: 2px; border-radius: 16px;
+    border: 1px solid transparent;
+}
+.rusti-control-center .cc-swatch.cc-auto-color { padding: 2px 6px; }
+.rusti-control-center .cc-swatch:checked {
+    box-shadow: inset 0 0 0 2px #20192d;
+    outline: 1px solid @rusti_fg;
+}
+.rusti-control-center .cc-swatch:hover { outline: 2px solid @rusti_fg; }

@@ -12,6 +12,7 @@ import socket
 import struct
 import subprocess as sp
 import tempfile
+import tomllib
 import time
 
 from PIL import Image, ImageChops
@@ -21,12 +22,12 @@ BIN = ROOT / "target/release"
 blur = runpy.run_path(str(ROOT / "scripts/check-popup-blur.py"))
 require, until, stop = (blur[key] for key in ("require", "until", "stop"))
 SIZE = (1920, 1080)
-PAGES = ("audio", "power", "settings", "session")
+PAGES = ("audio", "power", "settings", "session", "customize")
 DEVICES = ("displays", "history", "monitor")
 LINKS = [f"{name}-link" for name in (*PAGES, *DEVICES)]
 DETAILS = [f"{name}-page" for name in (*PAGES, *DEVICES)]
 # Backgrounds only: preserve the default theme's sizing and hit targets.
-EDITS = ["width-up", "icon_size-up", "apply", "profile-mist", "profile-custom", "profile-wallpaper"]
+EDITS = ["tile-down-0", "tile-remove-0", "reset-panel", "project-colors", "width-up", "icon_size-up", "apply", "profile-mist", "profile-custom", "profile-wallpaper"]
 SESSION = ["logout", "restart", "duration-15"]
 MARKERS = [*EDITS, *SESSION, "dnd", "caffeine", "lid-awake", "timed", "awake-status", "lid-status", "desk", "confirm-banner", "app-group", "read-all", "dismiss-group", "conflict", "overview", "session", "back", "slider", "toggle", "media-title", "heading", *LINKS, *DETAILS]
 COLORS = {name: (235, (13 + 15 * i) % 256, (107 + 67 * i) % 256) for i, name in enumerate(MARKERS)}
@@ -132,6 +133,9 @@ def style():
     for name, color in COLORS.items():
         kind = "button" if name in [*EDITS, *LINKS, *SESSION, "back", "read-all", "dismiss-group"] else ""
         selector = f".rusti-control-center {kind}.cc-{name}.cc-{name}"
+        if name in ("apply", "reset-panel", "project-colors"):
+            # Outrank Customize's checked and sensitive state without changing the layout.
+            selector += f".cc-{name}.cc-{name}"
         if name in ("dnd", "caffeine", "lid-awake", "power-link"):
             selector = f".rusti-control-center button.cc-{name}.cc-{name}"
             css += f"\n{selector}:hover {{ box-shadow: inset 0 0 0 3px #2cfa8c; }}"
@@ -597,7 +601,7 @@ scale = 1.0
                 scroll_settings(-16 if target in ("width-up", "icon_size-up") else 16)
                 image, boxes, x, y = frame()
         if target:
-            require(target in [*EDITS, *LINKS, "back", "read-all", "dismiss-group"] and target in boxes, "not a navigation target")
+            require(target in [*EDITS, *LINKS, "back", "read-all", "dismiss-group"] and target in boxes, f"missing {target} on {name}: {sorted(boxes)}")
             l, t, r, b = boxes[target]
             require(r - l >= 16 and b - t >= 16, f"clipped .cc-{target}")
             click(pointer, frame, x + (l + r) // 2, y + (t + b) // 2)
@@ -830,6 +834,30 @@ scale = 1.0
         page("overview", "settings-link")
 
     config = cfg / "config.toml"
+    before_panel = config.read_bytes()
+    page("overview", "customize-link")
+    page("customize-page", "tile-remove-0")
+    page("customize-page", "project-colors")
+    page("customize-page", "back")
+    require(config.read_bytes() == before_panel, "Back committed quick controls")
+    page("overview", "customize-link")
+    page("customize-page", "tile-down-0")
+    page("customize-page", "apply")
+    def saved_controls():
+        return tomllib.loads(config.read_text()).get("control_center", {}).get("tiles", [])
+    until(lambda: saved_controls()[:2] == ["bluetooth", "wifi"], "saved tile order")
+    page("customize-page", "back")
+    toggle(False)
+    toggle(True)
+    page("overview", "customize-link")
+    page("customize-page", "reset-panel")
+    page("customize-page", "apply")
+    until(lambda: saved_controls() == ["wifi","bluetooth","quiet","power","caffeine","lid-awake"],
+          "restored default controls")
+    page("customize-page", "back")
+    page("overview")
+    locks(False, False)
+    print("Customize: cancel, reorder, persist, restore, unchanged sleep controls: OK")
     original = config.read_text()
     page("overview", "settings-link")
     page("settings-page", "profile-mist")
@@ -1118,4 +1146,4 @@ if __name__ == "__main__":
         signal.signal(sig, interrupted)
     with tempfile.TemporaryDirectory(prefix="cc-", dir=os.environ.get("TMPDIR")) as tmp, ExitStack() as cleanup:
         check(Path(tmp).resolve(), cleanup)
-    print("Control Center: 1080p overview, Settings, six other detail pages, Back, reopen and private media: OK")
+    print("Control Center: 1080p overview, Settings, seven other detail pages, Back, reopen and private media: OK")

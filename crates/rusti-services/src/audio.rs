@@ -154,7 +154,7 @@ pub fn parse_pactl_sinks_json(json: &str, default_sink: &str) -> Result<AudioSta
         default_sink: selected.name.clone(),
         volume_percent,
         muted: selected.mute.unwrap_or(false),
-        mic_muted: false,
+        mic_muted: None,
         sinks,
         streams: Vec::new(),
     })
@@ -824,9 +824,7 @@ async fn query_audio_state_cancellable_with_program(
     {
         Ok(None) => return Ok(None),
         Ok(Some(mute_out)) => {
-            if let Some(mic_muted) = parse_pactl_mute_output(&mute_out) {
-                state.mic_muted = mic_muted;
-            }
+            state.mic_muted = parse_pactl_mute_output(&mute_out);
         }
         Err(err) => {
             tracing::debug!(error = %err, "default audio source mute unavailable");

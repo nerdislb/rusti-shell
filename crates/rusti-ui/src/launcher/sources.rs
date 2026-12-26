@@ -33,6 +33,7 @@ pub enum SystemAction {
     ToggleCaffeine,
     ToggleLidAwake,
     ToggleControlCenter,
+    ToggleOverview,
     Reload,
 }
 
@@ -49,6 +50,7 @@ impl SystemAction {
             Self::ToggleCaffeine,
             Self::ToggleLidAwake,
             Self::ToggleControlCenter,
+            Self::ToggleOverview,
             Self::Reload,
         ]
     }
@@ -64,6 +66,7 @@ impl SystemAction {
             Self::ToggleCaffeine => "Toggle Caffeine",
             Self::ToggleLidAwake => "Toggle Lid-Awake",
             Self::ToggleControlCenter => "Toggle Control Center",
+            Self::ToggleOverview => "Workspace Overview",
             Self::Reload => "Reload Rusti Config",
         }
     }
@@ -79,6 +82,9 @@ impl SystemAction {
             Self::ToggleCaffeine => "caffeine awake idle inhibit wachhalten",
             Self::ToggleLidAwake => "lid awake laptop clamshell inhibit",
             Self::ToggleControlCenter => "control center settings quick toggles kontrollzentrum",
+            Self::ToggleOverview => {
+                "workspaces drag drop move windows arbeitsbereiche übersicht fenster verschieben"
+            }
             Self::Reload => "reload config theme css refresh",
         }
     }
@@ -94,6 +100,7 @@ impl SystemAction {
             Self::ToggleCaffeine => "preferences-desktop-screensaver-symbolic",
             Self::ToggleLidAwake => "computer-symbolic",
             Self::ToggleControlCenter => "emblem-system-symbolic",
+            Self::ToggleOverview => "view-paged-symbolic",
             Self::Reload => "view-refresh-symbolic",
         }
     }

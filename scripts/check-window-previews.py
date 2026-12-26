@@ -222,6 +222,134 @@ def check(work, run, start, ctl, mapped, pointer, daemon, until, require, env, c
             pointer._wire(reg+2, 0)
             pointer.roundtrip()
 
+    if os.environ.get("RUSTI_CHECK_OVERVIEW") == "1":
+        def overview():
+            return json.loads(ctl("status", "--json"))["overview_open"]
+
+        def press(held):
+            pointer._wire(5, 2, pointer._args(pointer._now(), 272, held))
+            pointer._wire(5, 4)
+            pointer.roundtrip()
+
+        bar = mapped("rusti-bar")[0]
+        require(bar["w"] == bar["exclusive_zone"] == 36, "Ink bar geometry changed")
+        x, h = bar["x"], pointer.height
+        move(800, 200)
+        until(permitted, "preview policy ready")
+        # A transparent wrapper can still blur the pixels outside a rounded panel.
+        bg = cc["blur"]["CheckerboardBackground"](work / "runtime", env["WAYLAND_DISPLAY"],
+                                                   compositor.pid, pointer.width, h)
+        try:
+            ctl("toggle", "bar")
+            until(lambda: not mapped("rusti-bar"), "hidden bar")
+            time.sleep(.45)
+            base = screen()
+            ctl("toggle", "bar")
+            until(lambda: mapped("rusti-bar"), "restored bar")
+            time.sleep(.45)
+            diff = ImageChops.difference(screen(), base)
+            require(diff.getbbox() == (x, 6, x+36, h-6), f"Ink paint bounds {diff.getbbox()}")
+            for left in (x, x+33):
+                for top in (6, h-10):
+                    require(not diff.crop((left, top, left+3, top+4)).getbbox(), "blur outside corner")
+            snapshot("Ink-Rundung", f"0,{h-100} 100x100")
+        finally:
+            bg.close()
+        print("Ink blur confined to the rounded 36 px panel with both 6 px gaps clear")
+
+        client("Forest", "#128373")
+        client("Lake", "#395ac7")
+        leave_workspace(2)
+        client("Rose", "#a93975")
+        run("umbriel", "msg", "workspace-switch", "--index", "1")
+        until(lambda: any(w["title"] == "Lake" and w["focused"] and w["visible"]
+                          for w in windows()), "other window focused")
+        ids = {w["title"]: w["id"] for w in windows()}
+        time.sleep(.45)
+        # The 720p fixture has three workspace numbers followed by the overview icon.
+        pointer.click(x+18, 203)
+        until(overview, "overview button")
+        move(1100, 100)
+        until(lambda: displayed(green, blue, pink), "source and destination previews")
+        time.sleep(.5)
+        require(not workers(), "overview started extra Rusti capture streams")
+        region = f"0,0 {pointer.width}x{h}"
+        snapshot("Workspace-Overview", region)
+        (work / "twins").touch()
+        until(lambda: all(w["title"] == "Twin" for w in windows()), "identical titles")
+        im = screen()
+        def center(color):
+            left, top, right, bottom = box(im, color)
+            return (left + right) // 2, (top + bottom) // 2
+
+        sx, sy = center(green)
+        dx, dy = center(pink)
+        move(sx, sy)
+        time.sleep(.12)
+        press(1)
+        try:
+            for i in range(1, 21):
+                move(sx+(dx-sx)*i//20, sy+(dy-sy)*i//20)
+                time.sleep(.025)
+        finally:
+            press(0)
+        expected = {ids["Forest"]: "ws-2", ids["Lake"]: "ws-1", ids["Rose"]: "ws-2"}
+        until(lambda: {w["id"]: w["workspace"] for w in windows()} == expected,
+              "only the dragged window moved to workspace 2")
+        (work / "twins").unlink()
+        until(lambda: {w["title"] for w in windows()} == set(ids), "restore window titles")
+        time.sleep(.5)
+        snapshot("Workspace-Drop", region)
+        with cc["keyboard"](work, keyboard_env, compositor, run) as key:
+            key(1)
+            until(lambda: not overview(), "Escape closes overview")
+            ctl("toggle", "launcher")
+            until(lambda: mapped("rusti-launcher"), "launcher open")
+            time.sleep(.25)
+            for code in (24, 47, 18, 19, 47, 23, 18, 17):  # overview
+                key(code)
+            key(28)
+            until(lambda: overview() and not mapped("rusti-launcher"), "launcher action")
+        ctl("focus", "on")
+        until(lambda: not overview(), "Focus closes Rusti overview")
+        ctl("toggle", "overview", success=False)
+        ctl("focus", "off")
+        until(permitted, "Focus off")
+        require(not overview(), "unexpected reopen after Focus")
+        ctl("toggle", "overview")
+        until(overview, "CLI open")
+        sharing(True)
+        until(lambda: not overview(), "screen sharing closes overview")
+        ctl("toggle", "overview", success=False)
+        sharing(False)
+        until(permitted, "share ended")
+        require(not overview(), "unexpected reopen after share")
+        ctl("toggle", "overview")
+        until(overview, "CLI reopen")
+        ctl("toggle", "overview")
+        until(lambda: not overview(), "CLI close")
+        ctl("toggle", "overview")
+        until(overview, "overview before simulated lock")
+        (work / "locked").touch()
+        until(lambda: not permitted() and not overview(), "login1 lock closes overview")
+        ctl("toggle", "overview", success=False)
+        (work / "locked").unlink()
+        until(permitted, "unlock")
+        config = work / "config/rusti/config.toml"
+        config.write_text(config.read_text().replace("live_previews = true", "live_previews = false"))
+        ctl("reload")
+        until(lambda: not permitted(), "disabled previews")
+        ctl("toggle", "overview", success=False)
+        # Native shortcuts remain independent from Rusti's preview policy.
+        run("umbriel", "msg", "overview-open")
+        until(overview, "native open")
+        time.sleep(.4)
+        require(overview(), "closed a native overview")
+        run("umbriel", "msg", "overview-close")
+        until(lambda: not overview(), "native close")
+        print("Bar, drag with identical titles, Escape, launcher, Focus, sharing, CLI, lock and native controls OK")
+        return
+
     if os.environ.get("RUSTI_CHECK_4K") == "1":
         probe = Path(__file__).resolve().parents[1] / "target/release/examples/preview-load"
         require(probe.is_file(), "build preview-load example first")

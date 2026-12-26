@@ -581,22 +581,23 @@ fn separate_worktree_heads_require_matching_backlinks() -> std::io::Result<()> {
 }
 
 #[test]
-fn preview_reads_only_a_bounded_local_branch() {
+fn preview_reads_only_a_bounded_local_branch() -> std::io::Result<()> {
     use std::{fs, os::unix::fs::symlink};
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir()?;
     let dir = temp.path();
-    fs::create_dir(dir.join(".git")).unwrap();
+    fs::create_dir(dir.join(".git"))?;
     let head = dir.join(".git/HEAD");
-    fs::write(&head, "ref: refs/heads/dev/demo\n").unwrap();
+    fs::write(&head, "ref: refs/heads/dev/demo\n")?;
     assert_eq!(branch(dir).as_deref(), Some("dev/demo"));
-    fs::write(&head, "ref: refs/heads/demo\nextra").unwrap();
+    fs::write(&head, "ref: refs/heads/demo\nextra")?;
     assert!(branch(dir).is_none());
-    fs::write(&head, format!("ref: refs/heads/{}", "a".repeat(513))).unwrap();
+    fs::write(&head, format!("ref: refs/heads/{}", "a".repeat(513)))?;
     assert!(branch(dir).is_none());
-    fs::rename(&head, dir.join("other")).unwrap();
-    fs::write(dir.join("other"), "ref: refs/heads/demo").unwrap();
-    symlink("../other", &head).unwrap();
+    fs::rename(&head, dir.join("other"))?;
+    fs::write(dir.join("other"), "ref: refs/heads/demo")?;
+    symlink("../other", &head)?;
     assert!(branch(dir).is_none());
+    Ok(())
 }
 
 #[test]

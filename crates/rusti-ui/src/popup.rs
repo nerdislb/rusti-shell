@@ -336,10 +336,24 @@ pub fn strip_dbusmenu_mnemonic(raw: &str) -> String {
     out
 }
 
+struct FadingPopup {
+    panel: ApplicationWindow,
+    backdrop: Option<ApplicationWindow>,
+}
+
+impl FadingPopup {
+    fn destroy(self) {
+        self.panel.destroy();
+        if let Some(backdrop) = self.backdrop {
+            backdrop.destroy();
+        }
+    }
+}
+
 struct BackdropInner {
     app: Application,
     window: Option<ApplicationWindow>,
-    closing: Option<(ApplicationWindow, glib::SourceId)>,
+    closing: Option<(FadingPopup, glib::SourceId)>,
     dismiss_callbacks: Vec<Rc<dyn Fn()>>,
 }
 
@@ -404,16 +418,18 @@ impl PopupBackdrop {
         }
     }
 
-    // Only the visual tail survives dismissal. The owner has already dropped
-    // its logical state and workers; never keep the backdrop or grab alive.
+    // Drop logical state immediately. Wayland applies an empty input region
+    // only on commit. Unmapping the backdrop before that commit can expose
+    // an invisible click target during the very first frame of the fade.
     pub(crate) fn dismiss(&self, win: ApplicationWindow) {
-        self.hide();
         self.finish_exit();
         let ms = crate::motion::exit_duration();
         if ms == 0 || !win.is_mapped() || !win.is_layer_window() {
             win.destroy();
+            self.hide();
             return;
         }
+        let backdrop = self.inner.borrow_mut().window.take();
         win.set_keyboard_mode(KeyboardMode::None);
         GtkWindowExt::set_focus(&win, gtk4::Widget::NONE);
         win.set_focusable(false);
@@ -423,6 +439,23 @@ impl PopupBackdrop {
             surface.connect_layout(|surf, _width, _height| {
                 surf.set_input_region(Some(&cairo::Region::create()));
             });
+            let state = Rc::downgrade(&self.inner);
+            let panel = win.downgrade();
+            surface.frame_clock().connect_after_paint(move |_| {
+                let (Some(inner), Some(panel)) = (state.upgrade(), panel.upgrade()) else {
+                    return;
+                };
+                let backdrop = inner
+                    .borrow_mut()
+                    .closing
+                    .as_mut()
+                    .filter(|(exit, _)| exit.panel == panel)
+                    .and_then(|(exit, _)| exit.backdrop.take());
+                if let Some(backdrop) = backdrop {
+                    backdrop.destroy();
+                }
+            });
+            surface.queue_render();
         }
         win.add_css_class("leaving");
         let weak = Rc::downgrade(&self.inner);
@@ -434,7 +467,13 @@ impl PopupBackdrop {
                 window.destroy();
             }
         });
-        self.inner.borrow_mut().closing = Some((win, timer));
+        self.inner.borrow_mut().closing = Some((
+            FadingPopup {
+                panel: win,
+                backdrop,
+            },
+            timer,
+        ));
     }
 
     pub(crate) fn finish_exit(&self) {
@@ -511,9 +550,12 @@ fn build_backdrop_window(
                 return;
             }
             let callbacks = inner.borrow().dismiss_callbacks.clone();
-            PopupBackdrop { inner }.hide();
             for cb in callbacks {
                 cb();
+            }
+            // A fading popup has already detached its own backdrop.
+            if inner.borrow().window.as_ref() == Some(&win) {
+                PopupBackdrop { inner }.hide();
             }
         });
     });
@@ -547,8 +589,10 @@ struct StreamRowWidgets {
 
 mod cover;
 pub(crate) mod pages;
+pub(crate) mod tiles;
 
 struct ControlCenterWidgets {
+    tiles: tiles::Tiles,
     time: Label,
     date: Label,
     window: ApplicationWindow,
@@ -641,6 +685,7 @@ struct ControlCenterWidgets {
 }
 
 struct ControlCenterInner {
+    panel: rusti_core::panel::Panel,
     runtime: tokio::runtime::Handle,
     app: Application,
     backdrop: PopupBackdrop,
@@ -899,32 +944,32 @@ impl ControlCenterInner {
             }
         });
         let audio_panel = project_audio_panel(state.audio.as_ref(), max_volume_percent);
+        widgets.tiles.sync_audio(state, audio_panel.has_output);
         widgets
             .audio_empty
             .set_visible(audio_panel.sinks.is_empty() && audio_panel.streams.is_empty());
-        widgets.mic_label.set_text(match &state.audio {
+        let mic = state.audio.as_ref().and_then(|audio| audio.mic_muted);
+        widgets.mic_label.set_text(match mic {
             None => "Microphone unavailable",
-            Some(audio) if audio.mic_muted => "Microphone muted",
-            Some(_) => "Microphone on",
+            Some(true) => "Microphone muted",
+            Some(false) => "Microphone unmuted",
         });
+        widgets.mic_mute_btn.set_sensitive(mic.is_some());
+        widgets
+            .mic_mute_icon
+            .set_icon_name(Some(if mic == Some(false) {
+                "audio-input-microphone-symbolic"
+            } else {
+                "microphone-sensitivity-muted-symbolic"
+            }));
+        set_css_class_active(&widgets.mic_mute_btn, "muted", mic == Some(true));
+        widgets.mic_mute_btn.set_tooltip_text(Some(match mic {
+            Some(true) => "Unmute microphone",
+            Some(false) => "Mute microphone",
+            None => "Microphone unavailable",
+        }));
         match &state.audio {
             Some(audio) => {
-                widgets.mic_mute_btn.set_sensitive(true);
-                let mic_icon = if audio.mic_muted {
-                    "microphone-sensitivity-muted-symbolic"
-                } else {
-                    "audio-input-microphone-symbolic"
-                };
-                widgets.mic_mute_icon.set_icon_name(Some(mic_icon));
-                set_css_class_active(&widgets.mic_mute_btn, "muted", audio.mic_muted);
-                widgets
-                    .mic_mute_btn
-                    .set_tooltip_text(Some(if audio.mic_muted {
-                        "Unmute microphone"
-                    } else {
-                        "Mute microphone"
-                    }));
-
                 if audio_panel.has_output {
                     widgets.audio_scale.set_sensitive(true);
                     widgets.audio_mute_btn.set_sensitive(true);
@@ -1043,14 +1088,10 @@ impl ControlCenterInner {
                     widgets.last_sent_volume.set(None);
                 });
                 widgets.audio_mute_btn.set_sensitive(false);
-                widgets.mic_mute_btn.set_sensitive(false);
                 widgets.audio_value_label.set_text("Unavailable");
                 widgets
                     .audio_mute_icon
                     .set_icon_name(Some("audio-volume-muted-symbolic"));
-                widgets
-                    .mic_mute_icon
-                    .set_icon_name(Some("microphone-sensitivity-muted-symbolic"));
                 widgets.sink_toggle_btn.set_visible(false);
                 widgets.sink_revealer.set_reveal_child(false);
                 widgets.sink_chevron.set_icon_name(Some("pan-end-symbolic"));
@@ -1304,6 +1345,7 @@ impl ControlCenterPopup {
     ) -> Self {
         let popup = Self {
             inner: Rc::new(RefCell::new(ControlCenterInner {
+                panel: Default::default(),
                 runtime,
                 app: app.clone(),
                 backdrop: backdrop.clone(),
@@ -1326,6 +1368,16 @@ impl ControlCenterPopup {
         }));
 
         popup
+    }
+
+    pub(crate) fn set_panel(&self, panel: &rusti_core::panel::Panel) {
+        let mut inner = self.inner.borrow_mut();
+        if &inner.panel != panel {
+            inner.panel = panel.clone();
+            if let Some(w) = &inner.widgets {
+                w.tiles.arrange(panel);
+            }
+        }
     }
 
     pub(crate) fn sync_focus(&self, active: bool, deadline: Option<Instant>, count: usize) {
@@ -1411,6 +1463,7 @@ impl ControlCenterPopup {
                     inner.action_tx.clone(),
                     Rc::clone(&self.inner),
                 );
+                widgets.tiles.arrange(&inner.panel);
                 inner.widgets = Some(widgets);
             }
             if let Some(w) = &inner.widgets {
@@ -1585,11 +1638,15 @@ fn build_control_center_widgets(
     desk.add_css_class("cc-desk");
     desk.set_tooltip_text(Some("Rusti Desk · Today, agents, projects and shortcuts"));
     let tx = action_tx.clone();
-    desk.connect_clicked(move |_| send_ui_action(&tx, UiAction::Desk));
+    desk.connect_clicked(move |_| send_ui_action(&tx, UiAction::Desk(None)));
     let session = Button::from_icon_name("system-shutdown-symbolic");
     session.add_css_class("cc-session-link");
     session.set_tooltip_text(Some("Session and devices"));
-    for b in [&settings, &session] {
+    let edit = Button::from_icon_name("document-edit-symbolic");
+    edit.add_css_class("cc-icon-btn");
+    edit.add_css_class("cc-customize-link");
+    edit.set_tooltip_text(Some("Quick controls and project colors"));
+    for b in [&edit, &settings, &session] {
         b.set_valign(Align::Center);
         b.add_css_class("ie-circle");
         heading.append(b);
@@ -1613,6 +1670,16 @@ fn build_control_center_widgets(
     );
     let recent_apps =
         crate::settings::attach(&settings, body, footer, runtime.clone(), action_tx.clone());
+    let edit_footer = GtkBox::new(Orientation::Horizontal, 8);
+    let edit_body =
+        pages::detail_with_footer(&stack, "customize", "Customize", &edit, Some(&edit_footer));
+    crate::settings::attach_panel(
+        &edit,
+        edit_body,
+        edit_footer,
+        runtime.clone(),
+        action_tx.clone(),
+    );
     root.append(&heading);
     root.add_css_class("cc-root");
     root.set_size_request(CONTROL_CENTER_WIDTH_PX, -1);
@@ -1624,8 +1691,6 @@ fn build_control_center_widgets(
     let toggles_box = GtkBox::new(Orientation::Vertical, 6);
     toggles_box.add_css_class("cc-section");
 
-    let row1 = GtkBox::new(Orientation::Horizontal, 6);
-    row1.set_homogeneous(true);
     let (wifi_btn, wifi_icon, wifi_sub) =
         build_quick_tile("network-wireless-symbolic", "Wi-Fi", "Off", None);
     let wifi_enabled_state = Rc::new(Cell::new(false));
@@ -1662,7 +1727,6 @@ fn build_control_center_widgets(
         open.add_css_class("cc-sink-toggle");
         open.set_tooltip_text(Some(tooltip));
         pair.append(&open);
-        row1.append(&pair);
         toggle
             .bind_property("visible", &pair, "visible")
             .sync_create()
@@ -1672,8 +1736,6 @@ fn build_control_center_widgets(
     let (wifi_tile, networks) = add_picker(&wifi_btn, "Choose Wi-Fi network");
     let (bt_tile, devices) = add_picker(&bt_btn, "Manage Bluetooth devices");
 
-    let row2 = GtkBox::new(Orientation::Horizontal, 6);
-    row2.set_homogeneous(true);
     let (dnd_btn, _, dnd_sub) =
         build_quick_tile("weather-clear-night-symbolic", "Quiet mode", "Off", None);
     dnd_btn.set_tooltip_text(Some("Do Not Disturb"));
@@ -1733,7 +1795,6 @@ fn build_control_center_widgets(
             send_ui_action(&tx, UiAction::Service(command));
         },
     );
-    row2.append(&dnd_btn);
     let (power_link, _, profile_summary) = build_quick_tile(
         "power-profile-balanced-symbolic",
         "Power",
@@ -1742,18 +1803,19 @@ fn build_control_center_widgets(
     );
     power_link.add_css_class("cc-power-link");
     power_link.set_tooltip_text(Some("Battery details and power profiles"));
-    row2.append(&power_link);
-    row2.add_css_class("ie-pair");
-
-    let awake = GtkBox::new(Orientation::Horizontal, 6);
-    awake.set_homogeneous(true);
-    awake.append(&caffeine_btn);
-    awake.append(&lid_awake_btn);
-    awake.add_css_class("ie-pair");
-
-    toggles_box.append(&row1);
-    toggles_box.append(&row2);
-    toggles_box.append(&awake);
+    use rusti_core::panel::Control;
+    let tiles = tiles::Tiles::new(
+        &toggles_box,
+        [
+            (Control::Wifi, wifi_tile.clone().upcast()),
+            (Control::Bluetooth, bt_tile.clone().upcast()),
+            (Control::Quiet, dnd_btn.clone().upcast()),
+            (Control::Power, power_link.clone().upcast()),
+            (Control::Caffeine, caffeine_btn.clone().upcast()),
+            (Control::LidAwake, lid_awake_btn.clone().upcast()),
+        ],
+        &action_tx,
+    );
     root.append(&toggles_box);
 
     // Keep only the master controls on the overview.
@@ -2260,6 +2322,7 @@ fn build_control_center_widgets(
     window.set_child(Some(&stack));
 
     ControlCenterWidgets {
+        tiles,
         time: title,
         date,
         window,

@@ -437,9 +437,9 @@ pub fn project_osd_payload(
                 muted: true,
             },
         },
-        OsdAction::MicMute => match &state.audio {
-            Some(audio) => {
-                if audio.mic_muted {
+        OsdAction::MicMute => match state.audio.as_ref().and_then(|audio| audio.mic_muted) {
+            Some(muted) => {
+                if muted {
                     OsdPayload {
                         icon_name: "microphone-sensitivity-muted-symbolic".to_owned(),
                         label: "Mic muted".to_owned(),

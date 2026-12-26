@@ -80,11 +80,11 @@ fn test_style_bundle_combines_theme_and_user_css_and_handles_missing_user_css() 
 fn bar_requests_native_blur_before_user_overrides() {
     let dir = TempDir::new().expect("create tempdir");
     let paths = ConfigPaths::from_dir(dir.path());
-    let disabled = ".rusti-bar { backdrop-filter: none; }";
+    let disabled = ".rusti-bar .bar-root { backdrop-filter: none; }";
     fs::write(&paths.style_file, disabled).expect("write blur override");
     let bundle = load_style_bundle(&paths, &ThemeConfig::default()).expect("load style bundle");
     let css = bundle.css_with_bar_opacity(0.72);
-    let rule = ".rusti-bar { backdrop-filter: blur(12px); }";
+    let rule = ".rusti-bar .bar-root { backdrop-filter: blur(12px); }";
     assert_eq!(css.contains(rule), gtk4::minor_version() >= 24);
     assert!(css.ends_with(disabled));
     assert!(css.contains("alpha(@rusti_bg, 0.720)"));
@@ -919,7 +919,7 @@ fn popup_and_launcher_blur_applies_only_to_panels_not_backdrop_and_allows_user_o
     );
     let blur_24 = native_blur_css_for_gtk_minor(24);
     for expected in [
-        ".rusti-bar { backdrop-filter: blur(12px); }",
+        ".rusti-bar .bar-root { backdrop-filter: blur(12px); }",
         ".rusti-popup { backdrop-filter: blur(12px); }",
         ".rusti-launcher .palette { backdrop-filter: blur(12px); }",
         ".rusti-osd { backdrop-filter: blur(12px); }",
@@ -933,6 +933,7 @@ fn popup_and_launcher_blur_applies_only_to_panels_not_backdrop_and_allows_user_o
 
     // Transparent dismissal backdrop and outer transparent layer windows must never blur.
     for forbidden in [
+        ".rusti-bar {",
         ".rusti-popup-backdrop",
         ".rusti-control-center",
         ".rusti-calendar",

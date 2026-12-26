@@ -20,7 +20,7 @@ See [Rusti Desk](desk.md) for the on-demand workspace, quick actions and local v
 - **Local reminders:** Click the clock, pick a date, enter a local 24-hour time (`HH:MM`) and a short message, then press Enter or **+**. Marked days have reminders or calendar events; select one and click **×** to delete a local reminder. Up to 64 one-shot reminders (100 characters each) are stored as private, unencrypted JSON in `$XDG_STATE_HOME/rusti/reminders.json` (default `~/.local/state/rusti/`, mode 0600). Times are fixed instants, displayed in the current time zone; ambiguous or skipped local times are rejected. Rusti checks on its existing clock tick, startup and resume. It does not wake the machine. Missed reminders go through normal notification history, DND, fullscreen and app mute rules when Rusti notifications are available. A crash between delivery and saving can repeat a reminder on restart.
 - **CLI control (`rustictl`):** Talks to `rustid` over `$RUSTI_CONTROL_SOCKET` (default `$XDG_RUNTIME_DIR/rusti-$WAYLAND_DISPLAY.sock`):
   - `rustictl toggle launcher [--mode apps|windows|clipboard|wallpaper|calc|emoji|projects|actions|notes]`
-  - `rustictl toggle bar | control-center | caffeine | lid-awake | dnd`
+  - `rustictl toggle bar | overview | control-center | caffeine | lid-awake | dnd`
   - `rustictl notification invoke-latest | dismiss-latest | clear`
   - `rustictl osd volume-up | volume-down | volume-mute | mic-mute | brightness-up | brightness-down`
   - `rustictl capture region | screen | record-region | record-screen | record-stop`
@@ -33,6 +33,28 @@ See [Rusti Desk](desk.md) for the on-demand workspace, quick actions and local v
   - `rustictl quit`
 - **Live configuration reload:** `config/config.toml`, `config/theme.toml`, and `config/style.css` reload live via filesystem watching and `rustictl reload`, preserving the last valid state on malformed TOML or CSS.
 - **Isolated dev & acceptance harnesses:** `scripts/dev-nested.sh`, `scripts/check-m1.sh`, `scripts/check-m2.sh`, `scripts/check-m3a.sh`, and `scripts/mock-tray-mpris.py` isolate the Umbriel 1.0 Wayland display, private session D-Bus (`StatusNotifierWatcher`/MPRIS2), and `XDG_{RUNTIME,CACHE,STATE,CONFIG}_HOME` directories without touching the live desktop display or `~/.config/umbriel/config.toml` (`scripts/check-m2.sh` also isolates audio via a self-contained stub `pactl` so live PipeWire audio is never touched). System-level services (`systemd-logind`, NetworkManager, BlueZ, UPower, and sysfs backlight) still use the host system bus and sysfs.
+
+## Workspace overview
+
+Click the overview icon below the workspace numbers, search for **Workspace
+Overview** or **Übersicht** in the launcher, or run `rustictl toggle overview`.
+Drag a window onto another workspace, or press Escape to leave the overview.
+Umbriel handles the live views and drag directly, including windows with identical
+titles. Rusti never moves a window by first changing keyboard focus. The
+`overview_open` field in `rustictl status --json` reflects Umbriel's state.
+
+The [preview policy](#live-window-previews) applies to Rusti's overview controls.
+When permission is lost, Rusti asks Umbriel to close an overview opened through
+Rusti. Ending Focus or a screen share does not reopen it. The compositor's
+own shortcut (Super+O in the example session) operates independently of
+Rusti's checks. For a shortcut with the same checks, bind
+`spawn rustictl toggle overview` instead. Close the overview before recording
+directly through Wayland.
+
+After a release build, run
+`RUSTI_CHECK_OVERVIEW=1 python3 -I scripts/check-geometry-motion.py --previews`.
+This uses an isolated 720p display to check the Ink corners, opening from the
+bar, launcher and CLI, dragging an unfocused window, and privacy changes.
 
 ## Live window previews
 
@@ -158,7 +180,7 @@ calendar, launcher, OSD and notification cards while leaving the transparent
 dismissal backdrop unblurred. Umbriel must support background effects; the
 bar's `opacity` and panel alpha control the tint. To keep plain transparency on
 these versions, override the relevant selector in `style.css` (for example
-`.rusti-bar, .rusti-popup, .rusti-launcher .palette { backdrop-filter: none; }`).
+`.rusti-bar .bar-root, .rusti-popup, .rusti-launcher .palette { backdrop-filter: none; }`).
 
 The optional [AI usage widget](ai-usage.md) shows a provider and the
 percentage used, with a summary on hover and an expandable dashboard on click
@@ -295,7 +317,7 @@ Run `RUSTI_CHECK_M3B=1 bash scripts/check-m3a.sh` for the combined gate. In addi
 
 ## Control Center
 
-Press `Super+Ctrl+O` in the standalone session. The third row pairs
+Press `Super+Ctrl+O` in the standalone session. By default the third row pairs
 **Caffeine** (`Super+Ctrl+I`) and **Lid Awake** (`Super+Ctrl+Shift+L`).
 Caffeine blocks idle sleep. **On · App** means an app profile alone is
 keeping it on. Lid Awake keeps the laptop awake when you close the lid.
@@ -330,6 +352,48 @@ entries, run `rustictl reload` to refresh the index.
   second and within four seconds. Closing the panel cancels confirmation.
 
 Use the back arrow to return to the overview. Press Escape to close the panel.
+
+### Quick controls and project colors
+
+Choose the pencil next to Focus. Use the arrows to reorder tiles, the minus
+button to hide a tile and **Add a control** to bring it back. The default
+layout still pairs Caffeine and Lid Awake. **Restore defaults** resets the
+tile list, including any custom timers. Back discards the draft. **Apply**
+saves both tabs and updates the panel without a restart.
+
+For a personal shortcut, enter a name under **New timer**, choose Focus,
+Quiet or Caffeine and a duration of 1–1440 minutes, then select **Add**
+and **Apply**. Each press starts or replaces that mode's timer. To stop
+early, use the regular mode button. Removing a shortcut leaves an active
+timer running. If you hid the mode button, add it back with the pencil.
+
+The panel takes up to 12 tiles. An empty list hides just the tile area.
+Built-in IDs are `wifi`, `bluetooth`, `quiet`, `power`, `caffeine`, `lid-awake`,
+`microphone`, `sound`, `overview`, `projects`, `agents`, `files`, `tasks`, `spaces`
+and `desk`. Bluetooth requires an adapter. Desk, Tasks and Spaces open
+Rusti Desk. Projects, Agents and Files open the launcher. Each built-in
+can appear once. Timer names must be distinct and fit on one line
+(up to 24 characters). Names are plain text. Tiles cannot execute scripts.
+
+```toml
+[control_center]
+tiles = [
+    "wifi", "bluetooth", "quiet", "power", "caffeine", "lid-awake",
+    "projects", { label = "Reading", timer = "focus", minutes = 25 },
+]
+
+[launcher.project_colors]
+Studio = "mint"
+"Client work" = "sky"
+```
+
+**Project colors** uses the exact workspace name of a project from
+`[[launcher.projects]]` or Rusti Desk. Blank, numeric and ambiguous names
+receive no stripe. **Auto** assigns a stable color derived from the name.
+Choose lavender, sky, mint, amber, rose or coral to override it, or **Off**
+to hide it. Workspace alerts take priority. After editing Desk projects,
+reopen the launcher and run `rustictl reload` to refresh bar assignments.
+A saved color follows the workspace name if it is reused.
 
 ### Rusti Settings
 

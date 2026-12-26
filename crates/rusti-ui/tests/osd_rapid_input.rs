@@ -11,7 +11,7 @@ fn services_with_audio(volume_percent: u16, muted: bool, mic_muted: bool) -> Ser
             default_sink: "stub-sink".to_owned(),
             volume_percent,
             muted,
-            mic_muted,
+            mic_muted: Some(mic_muted),
             sinks: Vec::new(),
             streams: Vec::new(),
         }),

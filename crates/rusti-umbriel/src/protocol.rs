@@ -298,6 +298,8 @@ pub enum UmbrielAction {
     },
     WorkspaceNext,
     WorkspacePrevious,
+    OverviewOpen,
+    OverviewClose,
     WindowFocus {
         window: String,
     },
@@ -329,6 +331,8 @@ enum ActionBody<'a> {
     },
     WorkspaceNext,
     WorkspacePrevious,
+    OverviewOpen,
+    OverviewClose,
     WindowFocus {
         window: &'a str,
     },
@@ -352,6 +356,8 @@ impl Serialize for UmbrielAction {
                 workspace: name,
                 create: true,
             },
+            Self::OverviewOpen => ActionBody::OverviewOpen,
+            Self::OverviewClose => ActionBody::OverviewClose,
             Self::WorkspaceNext => ActionBody::WorkspaceNext,
             Self::WorkspacePrevious => ActionBody::WorkspacePrevious,
             Self::WindowFocus { window } => ActionBody::WindowFocus { window },

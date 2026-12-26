@@ -134,7 +134,7 @@ fn test_parse_pactl_sinks_json_extracts_default_sink_volume_mute_and_sink_list()
             default_sink: "alsa_output.pci-0000_00_1f.3.analog-stereo".to_owned(),
             volume_percent: 35,
             muted: false,
-            mic_muted: false,
+            mic_muted: None,
             sinks: vec![
                 AudioSink {
                     index: 54,
@@ -2529,7 +2529,7 @@ with open(LOCK, "w", encoding="utf-8") as lfh:
         .expect("timed out waiting for initial audio state")
         .expect("event channel open");
     assert!(
-        matches!(&initial, ServiceEvent::Audio(Some(s)) if s.volume_percent == 40 && !s.muted && !s.mic_muted),
+        matches!(&initial, ServiceEvent::Audio(Some(s)) if s.volume_percent == 40 && !s.muted && s.mic_muted == Some(false)),
         "unexpected initial audio snapshot: {initial:?}"
     );
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -2616,7 +2616,13 @@ with open(LOCK, "w", encoding="utf-8") as lfh:
     ];
     let observed_tuples: Vec<(u16, bool, bool)> = observed
         .iter()
-        .map(|s| (s.volume_percent, s.muted, s.mic_muted))
+        .map(|s| {
+            (
+                s.volume_percent,
+                s.muted,
+                s.mic_muted.expect("fixture provides a default source"),
+            )
+        })
         .collect();
     assert_eq!(
         observed_tuples, expected_steps,

@@ -281,6 +281,19 @@ fn test_global_focused_window_ignores_inactive_workspace_focus() {
 }
 
 #[test]
+fn overview_uses_explicit_actions_without_a_window_or_focus_command() {
+    for (action, name) in [
+        (UmbrielAction::OverviewOpen, "overview-open"),
+        (UmbrielAction::OverviewClose, "overview-close"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(action).expect("overview request"),
+            json!({"cmd":"action","action":name})
+        );
+    }
+}
+
+#[test]
 fn test_action_serialization_matches_umbriel_typed_schema() {
     let switch_with_output = UmbrielAction::WorkspaceSwitch {
         workspace: 2,

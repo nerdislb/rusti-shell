@@ -97,6 +97,8 @@ impl Snapshot {
         // New tables belong after trailing comments (often commented-out options).
         let mut extra = toml_edit::DocumentMut::new();
         for Change(section, key, mut value) in changes {
+            let colors = section == "launcher.project_colors";
+            let section = if colors { "launcher" } else { section };
             let target = if doc.contains_key(section) {
                 &mut doc
             } else {
@@ -107,6 +109,20 @@ impl Snapshot {
                 .or_insert(toml_edit::Item::Table(toml_edit::Table::new()))
                 .as_table_like_mut()
                 .ok_or(INVALID)?;
+            let table = if colors {
+                if !table.contains_key("project_colors") {
+                    table.insert(
+                        "project_colors",
+                        toml_edit::Item::Value(toml_edit::InlineTable::new().into()),
+                    );
+                }
+                table
+                    .get_mut("project_colors")
+                    .and_then(toml_edit::Item::as_table_like_mut)
+                    .ok_or(INVALID)?
+            } else {
+                table
+            };
             if let Some(old) = table.get_mut(&key) {
                 let old = old.as_value_mut().ok_or(INVALID)?;
                 *value.decor_mut() = old.decor().clone();
