@@ -19,6 +19,38 @@ If Rusti cannot report its agent status, **Agents** removes stale shortcuts and 
 
 Reminder delivery continues even if Desk cannot read or save its inbox. The calendar reports incomplete history. A malformed private inbox is preserved as `reminder-inbox.json.invalid` in the Rusti state directory before a replacement is written. Existing backups and files with unsafe permissions are left untouched. In that case, check the inbox before expecting new entries in Desk. The rest of Today stays accessible.
 
+## Keyboard navigation
+
+With the bundled session bindings, press `Super+Ctrl+O` to open Control Center. Press `F6` for the first visible button on the bar, or `Shift+F6` for the last one. Press `Esc` to get back to the app you were using. A hidden bar stays hidden. See **Desk → Shortcuts** for the key guide and the bindings on this machine.
+
+| Where | Keys | Action |
+|---|---|---|
+| Control Center | `Tab`, `Shift+Tab` | Move between controls. Arrow keys adjust a focused slider. |
+| Control Center overview | `Alt+S`, `Alt+E`, `Alt+P` | Open Settings, Customize or Session and devices. |
+| Control Center overview | `Alt+A`, `Alt+D` | Open Audio or Rusti Desk. |
+| Focus, Quiet mode, Caffeine | `Shift+F10` or `Menu` | Choose a duration. The ordinary button still toggles immediately. |
+| Detail pages | `Alt+Left` | Use the page's Back button. `Esc` closes the panel. |
+| Bar | Arrows, `Tab`, `Shift+Tab`, `Home`, `End` | Move between available buttons or go to either end. `Enter` and `Space` activate the current one. |
+| Bar | `F6` | Return to Control Center. |
+| Dock and tray icons with menus | `Shift+F10` or `Menu` | Open the menu. Use `Tab` or `Shift+Tab` inside it. `Esc` returns to the icon while it is still available. |
+| Launcher | `Super+Space`, then arrows or `Page Up` and `Page Down` | Open search and move through results. `Alt+Home` and `Alt+End` go to the first and last results. Plain `Home` and `End` move the text cursor. |
+| Launcher | `Tab`, `Shift+Tab` | Change sources while keeping focus in the search field. |
+| Rusti Desk | `F6` or `Shift+F6` | Move between the sidebar and the last available control on this page. Use arrows to choose a page and `Enter` to activate it. |
+
+Focus rings use the theme foreground and stay inside the controls. To reduce motion, disable **Animations** in Settings. Desktop cards and notification banners stay out of the keyboard path. Open notification history under **Session and devices → Notifications** to use actions on saved notifications.
+
+Rusti exposes control names, button states and the selected search result through GTK. The launcher's extra spoken cue on a keyboard move uses just the position for clipboard and note results. A screen reader can still inspect text displayed on screen. Use the existing privacy controls before sharing a screen.
+
+### Testing accessibility
+
+Build the release binaries and run the following command on a host with Umbriel, a render node, foot, xkbcli, GTK, AT-SPI 2, the Python D-Bus and GObject bindings, and the dependencies of the Control Center tests.
+
+```sh
+python3 -I scripts/check-geometry-motion.py --accessibility
+```
+
+This uses a temporary home, a headless output and a private accessibility registry. It checks virtual key presses and the actual names, focus and states exposed over AT-SPI. The test also replaces a synthetic notification while its Dismiss button has focus. Confirm speech and reading order separately with a screen reader on a real seat.
+
 ## Project tasks
 
 Open **Desk → Tasks** or run `rusti-desk --tasks`. Today shows the first four open tasks. Expand **Project, folder and context note** to add details. Refresh to see changes made while Desk was open.

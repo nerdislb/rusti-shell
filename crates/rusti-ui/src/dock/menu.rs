@@ -312,6 +312,12 @@ impl DockMenuHost {
                 explicit_close,
                 model,
             } => {
+                // A keyboard selection is tied to this exact list of window
+                // IDs. Dismiss it rather than selecting a different window.
+                if !popover.is_autohide() {
+                    self.close();
+                    return;
+                }
                 clear_box(&content_box);
                 let rebuilt = populate_window_picker_box(
                     &self.previews,
@@ -499,7 +505,7 @@ impl DockMenuHost {
         {
             root.set_focus(Some(stable_parent));
         }
-        popover.popup();
+        crate::bar::keyboard::show_menu(&popover);
     }
 }
 
@@ -605,6 +611,7 @@ fn update_window_picker_in_place(widgets: &WindowPickerWidgets, model: &DockWind
     widgets.title_label.set_label(&model.title);
     widgets.subtitle_label.set_label(&model.subtitle);
     for (row, item) in widgets.rows.iter().zip(&model.windows) {
+        crate::access::label(&row.button, &item.title);
         row.title.set_label(&item.title);
         if let Some(meta_text) = &item.meta {
             row.meta.set_label(meta_text);
@@ -664,6 +671,7 @@ fn build_window_picker_row(
     row.append(&text_col);
     button.set_child(Some(&row));
     button.set_has_frame(false);
+    crate::access::label(&button, &item.title);
     button.add_css_class("dock-window-item");
     if item.focused {
         button.add_css_class("focused");
@@ -717,6 +725,7 @@ fn build_menu_button(
     button.set_child(Some(&row));
     button.set_has_frame(false);
     button.set_sensitive(item.enabled);
+    crate::access::label(&button, &item.label);
     button.add_css_class("dock-menu-item");
     if let Some(tip) = &item.tooltip {
         button.set_tooltip_text(Some(tip));

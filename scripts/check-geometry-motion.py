@@ -78,6 +78,7 @@ def verify_fixtures_only():
     default_bar_css = extract_rust_str_const(css_rs, "DEFAULT_BAR_CSS")
     style_css = (ROOT / "config/style.css").read_text(encoding="utf-8")
     palette_css = (ROOT / "crates/rusti-ui/src/launcher/palette.css").read_text(encoding="utf-8")
+    access_css = (ROOT / "crates/rusti-ui/src/access.css").read_text(encoding="utf-8")
     for label, text in (("DEFAULT_BAR_CSS", default_bar_css), ("config/style.css", style_css)):
         require(
             "border-right:" not in text and "border-left:" not in text,
@@ -130,7 +131,7 @@ def verify_fixtures_only():
         .replace("{hover}", "1.1")
     )
     for mode, extra in (("reduced-motion", ""), ("motion-enabled", rendered_motion)):
-        combined = f"{tokens}\n\n{rendered_defaults}\n{palette_css}\n{style_css}\n{extra}\n"
+        combined = f"{tokens}\n\n{rendered_defaults}\n{palette_css}\n{access_css}\n{style_css}\n{extra}\n"
         provider = Gtk.CssProvider()
         errors = []
         provider.connect("parsing-error", lambda _p, _s, err: errors.append(str(err)))
@@ -405,7 +406,7 @@ def check_profiles(work, run, start, ctl, mapped):
     print("Focus start, cancellation and timed expiry OK")
 
 
-def run_full_compositor_check(work: Path, children: list, idle_secs: int, profiles=False, previews=False, recovery=False):
+def run_full_compositor_check(work: Path, children: list, idle_secs: int, profiles=False, previews=False, recovery=False, accessibility=False):
     require(
         re.fullmatch(r"[/a-zA-Z0-9._-]+", str(work)) and len(str(work)) < 64,
         f"unsafe or long TMPDIR: {work}",
@@ -488,6 +489,11 @@ def run_full_compositor_check(work: Path, children: list, idle_secs: int, profil
     )
     start("bus", "dbus-daemon", "--nofork", f"--config-file={work / 'bus.conf'}")
     until(lambda: (rt / "bus").is_socket(), "private bus")
+
+    if accessibility:
+        import runpy
+        access = runpy.run_path(str(ROOT / "scripts/check-accessibility.py"))
+        access["prepare"](work, env, start, until)
 
     audio_pid_path = work / "audio.pid"
     fake_pactl = work / "bin/pactl"
@@ -610,6 +616,12 @@ esac
             require(daemon.wait(timeout=5) == 0, "shell did not stop cleanly")
             return
         assert_bar_36("initial startup")
+
+        if accessibility:
+            access["check"](work, run, start, ctl, mapped, daemon, until, require, env, compositor)
+            ctl("quit")
+            require(daemon.wait(timeout=5) == 0, "shell did not stop cleanly")
+            return
 
         if recovery:
             import runpy
@@ -816,6 +828,7 @@ def main():
     )
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--profiles", action="store_true", help="Test application rules and timed focus on the private output.")
+    modes.add_argument("--accessibility", action="store_true", help="Keyboard and private AT-SPI checks for the bar, popups and Desk.")
     modes.add_argument("--recovery", action="store_true", help="Test settings and session recovery on a private output.")
     modes.add_argument("--previews", action="store_true", help="Test live window previews on an isolated Ink desktop.")
     args = parser.parse_args()
@@ -834,7 +847,7 @@ def main():
         work = Path(name).resolve()
         children = []
         try:
-            run_full_compositor_check(work, children, max(15, args.idle_secs), args.profiles, args.previews, args.recovery)
+            run_full_compositor_check(work, children, max(15, args.idle_secs), args.profiles, args.previews, args.recovery, args.accessibility)
         except Exception:
             for log in sorted(work.glob("*.log")):
                 print(f"--- {log.name} ---", file=sys.stderr)

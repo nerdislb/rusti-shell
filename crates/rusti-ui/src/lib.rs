@@ -1,5 +1,6 @@
 //! GTK4 layer-shell UI and headless view-models for rusti.
 
+mod access;
 mod agents;
 pub mod app;
 pub mod bar;

@@ -44,6 +44,7 @@ impl Draft {
             .build();
         let draft = self.clone();
         let key = key.to_owned();
+        crate::access::label(&toggle, title);
         toggle.connect_active_notify(move |s| {
             let active = s.is_active();
             draft.set(section, &key, (active != initial).then(|| active.into()));
@@ -73,6 +74,11 @@ impl Draft {
         row.append(&minus);
         row.append(&label);
         row.append(&plus);
+        for b in [&minus, &plus] {
+            b.update_relation(&[gtk4::accessible::Relation::DescribedBy(&[
+                label.upcast_ref()
+            ])]);
+        }
         let value = Rc::new(std::cell::Cell::new(initial));
         let refresh = Rc::new({
             let (minus, plus) = (minus.downgrade(), plus.downgrade());
@@ -89,6 +95,7 @@ impl Draft {
         refresh(initial);
         for (button, delta, verb) in [(minus, -step, "Decrease"), (plus, step, "Increase")] {
             button.add_css_class("cc-icon-btn");
+            crate::access::label(&button, &format!("{verb} {title}"));
             button.set_tooltip_text(Some(&format!("{verb} {title}")));
             let (draft, refresh, value) = (self.clone(), refresh.clone(), value.clone());
             button.connect_clicked(move |_| {
@@ -193,6 +200,7 @@ fn color_profiles(parent: &Row, config: &Config, draft: &Draft) {
                 ));
             }
             button.set_child(Some(&label));
+            crate::access::label(&button, &format!("Color profile · {name}"));
             button.set_active(initial == choice);
             let draft = draft.clone();
             button.connect_toggled(move |b| {

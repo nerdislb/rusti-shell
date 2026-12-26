@@ -1242,6 +1242,7 @@ fn compose_css_for_gtk_minor(
     out.push_str(overview_css);
     crate::launcher::colors::css(&mut out);
     out.push_str(include_str!("extensions/style.css"));
+    out.push_str(include_str!("access.css"));
     // A layer rule alone is not enough on GTK 4.24+: GTK must also mark each
     // panel's Wayland background-effect region. Emit after built-in panel rules
     // and strictly before user overrides, while keeping older CSS parsers clean.

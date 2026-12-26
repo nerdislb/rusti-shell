@@ -1,5 +1,7 @@
 //! Per-monitor GTK4 layer-shell left vertical bar window and section builders.
 
+pub(crate) mod keyboard;
+use crate::access;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -46,6 +48,7 @@ pub enum UiAction {
     Widget(String, crate::widget::Action),
     /// Toggle the Control Center popup anchored to the bar.
     ToggleControlCenter,
+    FocusBar(ApplicationWindow, bool),
     ToggleOverview,
     Desk(Option<&'static str>),
     Notification(rusti_services::notifications::NotificationCommand),
@@ -372,6 +375,7 @@ impl WidgetView {
             self.button.set_visible(false);
             return;
         };
+        access::label(&self.button, &format!("{} · {}", self.id, d.text));
         self.text.set_label(&d.text);
         self.text.set_visible(!d.text.is_empty());
         self.percent.set_visible(d.percent.is_some());
@@ -537,6 +541,8 @@ impl BarWindow {
             .decorated(false)
             .build();
         window.add_css_class("rusti-bar");
+        window.set_title(Some("Rusti bar"));
+        keyboard::attach(&window, &action_tx);
 
         if gtk4_layer_shell::is_supported() {
             window.init_layer_shell();
@@ -773,6 +779,7 @@ impl BarWindow {
                 if label.text() != value.as_str() {
                     label.set_text(value);
                 }
+                access::label(button, &format!("Notifications · {} unread", s.unread));
                 set_css_class_active(button, "active", s.unread > 0 && !s.dnd);
                 button.set_tooltip_text(Some(&format!(
                     "Notifications · {} unread{}",
@@ -864,6 +871,7 @@ impl BarWindow {
     /// Shows the elapsed recording time while a recorder is running.
     pub(crate) fn set_recording(&self, recording: Option<crate::capture::Recording>) {
         use crate::capture::Recording;
+        access::label(&self.recording, "Stop screen recording");
         self.recording.set_visible(recording.is_some());
         self.recording
             .set_sensitive(matches!(recording, Some(Recording::Running { .. })));
@@ -896,6 +904,7 @@ impl BarWindow {
         if visible {
             self.window.present();
         } else {
+            self.release_bar();
             self.window.set_visible(false);
         }
     }
@@ -1012,6 +1021,8 @@ impl BarWindow {
         toggle_btn.set_halign(Align::Center);
         toggle_btn.set_hexpand(false);
         toggle_btn.add_css_class("group-toggle");
+        access::label(&toggle_btn, &format!("Group {group_id}"));
+        toggle_btn.update_state(&[gtk4::accessible::State::Expanded(Some(is_expanded))]);
         set_css_class_active(&toggle_btn, "expanded", is_expanded);
         toggle_btn.set_tooltip_text(Some(&group_toggle_tooltip(group_id, is_expanded)));
 
@@ -1033,6 +1044,7 @@ impl BarWindow {
             };
             revealer_for_click.set_reveal_child(next_expanded);
             chevron_for_click.set_icon_name(Some(group_chevron_icon(next_expanded, section)));
+            btn.update_state(&[gtk4::accessible::State::Expanded(Some(next_expanded))]);
             set_css_class_active(btn, "expanded", next_expanded);
             btn.set_tooltip_text(Some(&group_toggle_tooltip(&group_id_owned, next_expanded)));
             send_ui_action(&tx, UiAction::MetricsVisibilityChanged);
@@ -1115,6 +1127,7 @@ impl BarWindow {
                 let tx = self.action_tx.clone();
                 overview.connect_clicked(move |_| send_ui_action(&tx, UiAction::ToggleOverview));
                 container.append(&overview);
+                access::label(&overview, "Workspace overview");
                 self.overview_buttons.push(overview);
             }
             ModuleId::Dock => {
@@ -1529,6 +1542,14 @@ impl BarWindow {
             image.set_visible(false);
             image
         };
+        for (button, name) in [
+            (&network_btn, "Network"),
+            (&bluetooth_btn, "Bluetooth"),
+            (&battery_btn, "Battery"),
+            (&audio_btn, "Volume"),
+        ] {
+            access::label(button, &format!("{name} · Open Control Center"));
+        }
         StatusWidgets {
             microphone: indicator(
                 "audio-input-microphone-symbolic",
@@ -1556,6 +1577,10 @@ impl BarWindow {
 
     fn apply_clock_to_labels(&self, view: &ClockView) {
         for clock in &self.clock_widgets {
+            access::label(
+                &clock.button,
+                &format!("Calendar · {}", view.label_vertical.replace('\n', ":")),
+            );
             clock.label.set_text(&view.label_vertical);
             clock.button.set_tooltip_text(Some(&view.tooltip));
         }
@@ -1640,6 +1665,8 @@ impl BarWindow {
         };
         for btn in &self.lid_awake_buttons {
             set_css_class_active(btn, "pill-active", view.lid_awake_active);
+            access::label(btn, "Lid Awake");
+            access::pressed(btn, view.lid_awake_active);
             btn.set_tooltip_text(Some(lid_tooltip));
         }
 
@@ -1650,6 +1677,8 @@ impl BarWindow {
         };
         for btn in &self.caffeine_buttons {
             set_css_class_active(btn, "pill-active", view.caffeine_active);
+            access::label(btn, "Caffeine");
+            access::pressed(btn, view.caffeine_active);
             btn.set_tooltip_text(Some(caffeine_tooltip));
         }
     }
@@ -1673,6 +1702,14 @@ impl BarWindow {
                 let image = build_tray_image(item, &icon_theme);
                 let button = build_compact_button(&image, &["tray-btn"]);
                 // Always apply plain text; SNI tooltips may contain raw HTML/Pango tokens.
+                access::label(
+                    &button,
+                    if item.tooltip.is_empty() {
+                        "Tray item"
+                    } else {
+                        &item.tooltip
+                    },
+                );
                 button.set_tooltip_text(Some(&item.tooltip));
 
                 let tx_left = self.action_tx.clone();
@@ -1702,6 +1739,21 @@ impl BarWindow {
 
                 let right_click = GestureClick::new();
                 right_click.set_button(gdk::BUTTON_SECONDARY);
+                if has_menu {
+                    if item_is_menu {
+                        button.add_css_class("opens-menu");
+                    }
+                    let (tx, id) = (self.action_tx.clone(), item.id.clone());
+                    keyboard::context_menu(&button, move |anchor_widget| {
+                        send_ui_action(
+                            &tx,
+                            UiAction::OpenTrayMenu {
+                                item_id: id.clone(),
+                                anchor_widget,
+                            },
+                        );
+                    });
+                }
                 let tx_right = self.action_tx.clone();
                 let item_id_right = item.id.clone();
                 right_click.connect_pressed(move |gesture, _n_press, _x, _y| {
@@ -1752,7 +1804,8 @@ impl BarWindow {
             clear_box(ws_box);
             for ws in workspaces {
                 let short: String = ws.label.chars().take(2).collect();
-                let button = Button::with_label(&short);
+                let button = Button::new();
+                button.set_child(Some(&Label::new(Some(&short))));
                 button.set_has_frame(false);
                 button.set_focusable(false);
                 button.add_css_class("workspace");
@@ -1863,6 +1916,7 @@ impl BarWindow {
                 button.set_has_frame(false);
                 button.set_focusable(false);
                 let tooltip = dock_entry_tooltip(entry);
+                access::label(&button, &tooltip);
                 button.set_tooltip_text(Some(&tooltip));
                 self.previews.bind_hover(&button, entry);
                 button.add_css_class("dock-item");
@@ -1926,6 +1980,16 @@ impl BarWindow {
 
                 let right_click = GestureClick::new();
                 right_click.set_button(gdk::BUTTON_SECONDARY);
+                let (context_tx, context_id) = (action_tx.clone(), entry.app_id.clone());
+                keyboard::context_menu(&button, move |anchor_widget| {
+                    send_ui_action(
+                        &context_tx,
+                        UiAction::OpenDockMenu {
+                            app_id: context_id.clone(),
+                            anchor_widget,
+                        },
+                    );
+                });
                 let tx_right = action_tx.clone();
                 let app_id_right = entry.app_id.clone();
                 let interaction_for_menu = Rc::clone(&dock.interaction);
@@ -2116,11 +2180,21 @@ fn same_workspace_buttons(old: &[WorkspaceView], new: &[WorkspaceView]) -> bool 
 }
 
 fn update_workspace(button: &impl IsA<gtk4::Widget>, ws: &WorkspaceView) {
+    let suffix = if ws.window_count == 1 { "" } else { "s" };
+    access::label(
+        button,
+        &format!(
+            "Workspace {} · {} window{suffix}{}{}",
+            ws.label,
+            ws.window_count,
+            if ws.active { " · active" } else { "" },
+            if ws.urgent { " · urgent" } else { "" }
+        ),
+    );
     set_css_class_active(button, "active", ws.active);
     set_css_class_active(button, "focused", ws.focused);
     set_css_class_active(button, "occupied", ws.occupied);
     set_css_class_active(button, "urgent", ws.urgent);
-    let suffix = if ws.window_count == 1 { "" } else { "s" };
     button.set_tooltip_text(Some(&format!(
         "Workspace {} ({} window{suffix})",
         ws.label, ws.window_count

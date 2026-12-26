@@ -180,6 +180,7 @@ impl BarView {
         }
         self.button
             .set_css_classes(&["pill-btn", "custom-widget", "agents-btn", state]);
+        crate::access::label(&self.button, &format!("Agents · {}", tooltip(counts)));
         self.button.set_tooltip_text(Some(&tooltip(counts)));
         self.button.set_visible(true);
     }

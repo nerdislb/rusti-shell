@@ -291,6 +291,7 @@ impl Picker {
                     if d.paired {
                         let forget = Button::from_icon_name("user-trash-symbolic");
                         forget.add_css_class("cc-icon-btn");
+                        crate::access::label(&forget, &format!("Forget device · {}", d.name));
                         forget.set_tooltip_text(Some("Forget device"));
                         let device = d.clone();
                         self.bind(&forget, move |p| {
@@ -346,6 +347,10 @@ impl Picker {
             Action::Pair => "Pair",
             Action::Unsupported => "Unsupported",
         });
+        crate::access::label(
+            &select,
+            &format!("{} · {name}", select.label().unwrap_or_default()),
+        );
         select.set_sensitive(action != Action::Unsupported);
         row.append(&select);
         self.body.append(&row);
@@ -372,6 +377,7 @@ impl Picker {
             .placeholder_text("Wi-Fi password")
             .build();
         if ask {
+            crate::access::label(&password, "Wi-Fi password");
             self.body.append(&password);
             password.grab_focus();
         }

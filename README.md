@@ -1,6 +1,6 @@
 # Rusti
 
-[Local desktop beta · Rusti Desk, shortcuts and rollback](docs/desk.md) · [Settings history and saved sessions](docs/desk.md#recovery)
+[Local desktop beta · Rusti Desk, shortcuts and rollback](docs/desk.md) · [Settings history and saved sessions](docs/desk.md#recovery) · [Keyboard navigation](docs/desk.md#keyboard-navigation)
 
 **A Linux desktop shell for the Umbriel Wayland compositor, built with Rust, GTK 4 and Layer Shell.** A 36-pixel sidebar keeps workspaces, pinned apps and status indicators within reach. Open the launcher or Control Center when you need more room.
 

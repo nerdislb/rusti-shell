@@ -559,6 +559,7 @@ fn build_dashboard_widgets(
     header.add_css_class("wd-update-header");
     surface.append(&header);
     surface.append(&scroll);
+    crate::access::label(&scroll, "Widget details");
     scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     scroll.set_propagate_natural_height(true);
     scroll.set_max_content_height(DASHBOARD_MAX_HEIGHT_PX);
@@ -738,6 +739,8 @@ fn build_meter_row(meter: &DashboardMeterView) -> GtkBox {
 
     if let Some(fraction) = meter.fraction {
         let bar = ProgressBar::new();
+        crate::access::label(&bar, &meter.label);
+        bar.update_property(&[gtk4::accessible::Property::ValueText(&meter.value_text)]);
         bar.add_css_class("wd-meter-bar");
         bar.add_css_class(state_css_class(meter.state));
         bar.set_fraction(fraction.clamp(0.0, 1.0));

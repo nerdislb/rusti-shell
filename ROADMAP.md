@@ -78,6 +78,10 @@ Keep launcher searches responsive and private as new sources are added.
 
 Validate real sessions, hardware behavior and a repeatable recovery path.
 
+- [x] **Keyboard navigation and accessible controls**
+  Cover the bar, dock menus, Control Center, launcher, calendar and Desk with [documented shortcuts](docs/desk.md#keyboard-navigation) and private AT-SPI tests.
+- [ ] **Validate assistive technology on a real seat**
+  Check reading order, announcements and recovery from changing lists with Orca. Check the focus indicator at high scaling on multiple outputs and with custom styles.
 - [ ] **Validate login, locking and hardware on a real seat**
   Use a local recovery console. Test login, lock and unlock, lock before suspend, lid close and resume, Polkit, screenshots, external displays and hotplug.
   **Acceptance:** Record actual hardware results separately from fixtures. Recheck lid and suspend after relevant changes. Retain the fallback login; changing defaults or autologin requires separate approval.

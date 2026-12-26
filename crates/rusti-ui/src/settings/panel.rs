@@ -94,6 +94,7 @@ impl Editor {
                 b.add_css_class("cc-icon-btn");
                 b.add_css_class(&format!("cc-tile-{}-{i}", op.to_ascii_lowercase()));
                 b.set_tooltip_text(Some(&format!("{op} · {name}")));
+                crate::access::label(&b, &format!("{op} · {name}"));
                 b.set_sensitive(enabled);
                 let this = self.clone();
                 b.connect_clicked(move |b| {
@@ -169,6 +170,10 @@ fn timers(parent: &Row, editor: Rc<Editor>) {
     minutes.set_value(25.);
     minutes.set_width_chars(4);
     let add = Button::with_label("Add");
+    crate::access::label(&entry, "Timer name");
+    crate::access::label(&kind, "Timer action");
+    crate::access::label(&minutes, "Duration in minutes");
+    crate::access::label(&add, "Add timer");
     add.add_css_class("cc-add-timer");
     row.append(&kind);
     row.append(&minutes);
@@ -240,7 +245,8 @@ fn swatches(parent: &Row, c: &Config, draft: &Draft) {
             }
             b.add_css_class("cc-swatch");
             b.set_tooltip_text(Some(label));
-            b.update_property(&[gtk4::accessible::Property::Label(label)]);
+            b.update_property(&[gtk4::accessible::Property::Description(&caption)]);
+            crate::access::label(&b, label);
             b.set_group(first.as_ref());
             first.get_or_insert_with(|| b.clone());
             b.set_active(initial == color);

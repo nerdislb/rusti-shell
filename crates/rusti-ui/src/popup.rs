@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::access;
 use chrono::{Datelike, Local};
 use gtk4::prelude::*;
 use gtk4::{
@@ -771,12 +772,23 @@ impl ControlCenterInner {
             (&widgets.reboot_btn, SessionAction::Reboot),
             (&widgets.poweroff_btn, SessionAction::PowerOff),
         ] {
-            set_css_class_active(button, "confirm-armed", armed == Some(action));
+            let confirming = armed == Some(action);
+            if confirming != button.has_css_class("confirm-armed") {
+                let name = button.tooltip_text().unwrap_or_default();
+                if confirming {
+                    let prompt = format!("Activate {name} again to confirm");
+                    access::label(button, &prompt);
+                    button.announce(&prompt, gtk4::AccessibleAnnouncementPriority::High);
+                } else {
+                    access::label(button, &name);
+                }
+            }
+            set_css_class_active(button, "confirm-armed", confirming);
         }
         let prompt = match armed {
-            Some(SessionAction::Logout) => "Click Log Out again to confirm",
-            Some(SessionAction::Reboot) => "Click Restart again to confirm",
-            Some(SessionAction::PowerOff) => "Click Power Off again to confirm",
+            Some(SessionAction::Logout) => "Activate Log Out again to confirm",
+            Some(SessionAction::Reboot) => "Activate Restart again to confirm",
+            Some(SessionAction::PowerOff) => "Activate Power Off again to confirm",
             _ => "",
         };
         widgets.confirm_banner.set_text(prompt);
@@ -835,6 +847,7 @@ impl ControlCenterInner {
             .set_sensitive(state.bluetooth.as_ref().is_some_and(|b| b.powered));
         let wifi_active = state.network.available && state.network.wifi_enabled;
         set_css_class_active(&widgets.wifi_tile, "active", wifi_active);
+        access::pressed(&widgets.wifi_btn, wifi_active);
         set_css_class_active(&widgets.wifi_btn, "active", wifi_active);
         if !state.network.available {
             widgets
@@ -873,6 +886,7 @@ impl ControlCenterInner {
                 widgets.bt_btn.set_visible(true);
                 widgets.bt_powered_state.set(bt.powered);
                 set_css_class_active(&widgets.bt_tile, "active", bt.powered);
+                access::pressed(&widgets.bt_btn, bt.powered);
                 set_css_class_active(&widgets.bt_btn, "active", bt.powered);
                 let icon = if !bt.powered {
                     "bluetooth-disabled-symbolic"
@@ -938,6 +952,11 @@ impl ControlCenterInner {
             Some(true) => "Microphone muted",
             Some(false) => "Microphone unmuted",
         });
+        access::pressed(&widgets.mic_mute_btn, mic == Some(true));
+        access::pressed(
+            &widgets.audio_mute_btn,
+            audio_panel.has_output && state.audio.as_ref().is_some_and(|a| a.muted),
+        );
         widgets.mic_mute_btn.set_sensitive(mic.is_some());
         widgets
             .mic_mute_icon
@@ -1039,6 +1058,10 @@ impl ControlCenterInner {
                     widgets
                         .sink_toggle_label
                         .set_text(&audio_panel.active_sink_label);
+                    access::label(
+                        &widgets.sink_toggle_btn,
+                        &format!("Output device · {}", audio_panel.active_sink_label),
+                    );
                     widgets.sink_toggle_btn.set_tooltip_text(Some(&format!(
                         "Active output: {}",
                         audio_panel.active_sink_label
@@ -1137,6 +1160,7 @@ impl ControlCenterInner {
             {
                 debug_assert_eq!(*profile, btn_view.profile);
                 btn.set_sensitive(btn_view.supported);
+                access::pressed(btn, btn_view.active);
                 set_css_class_active(btn, "active", btn_view.active);
                 btn.set_tooltip_text(Some(&btn_view.tooltip));
             }
@@ -1377,6 +1401,20 @@ impl ControlCenterPopup {
         popup
     }
 
+    pub(crate) fn keyboard_target(&self, source: &ApplicationWindow) -> Option<gdk::Monitor> {
+        let inner = self.inner.borrow();
+        let w = inner.widgets.as_ref()?;
+        if inner.open
+            && &w.window == source
+            && w.stack.visible_child_name().as_deref() == Some("controls")
+            && source.is_layer_window()
+        {
+            source.monitor()
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn set_panel(&self, panel: &rusti_core::panel::Panel) {
         let mut inner = self.inner.borrow_mut();
         if &inner.panel != panel {
@@ -1544,8 +1582,24 @@ impl ControlCenterPopup {
                 w.history.reset();
             }
             let stack = w.stack.clone();
+            let overview = w.focus_btn.clone();
             drop(inner);
-            stack.set_visible_child_name(if show { "history" } else { "controls" });
+            let page = if show { "history" } else { "controls" };
+            if stack.visible_child_name().as_deref() != Some(page) {
+                stack.set_visible_child_name(page);
+                // Changing the stack may already focus Back. Advancing again
+                // would put the next Return on Clear all.
+                if show {
+                    if let Some(back) = stack.visible_child().and_then(|p| pages::back_control(&p))
+                    {
+                        back.grab_focus();
+                    }
+                } else if !overview.grab_focus()
+                    && let Some(page) = stack.visible_child()
+                {
+                    page.child_focus(gtk4::DirectionType::TabForward);
+                }
+            }
         }
     }
 
@@ -1591,6 +1645,7 @@ fn build_control_center_widgets(
         .decorated(false)
         .resizable(false)
         .build();
+    window.set_title(Some("Rusti Control Center"));
     window.add_css_class("rusti-control-center");
     window.set_default_size(CONTROL_CENTER_WIDTH_PX, -1);
 
@@ -1758,6 +1813,7 @@ fn build_control_center_widgets(
         pair.append(toggle);
         let open = Button::from_icon_name("go-next-symbolic");
         open.add_css_class("cc-sink-toggle");
+        access::label(&open, tooltip);
         open.set_tooltip_text(Some(tooltip));
         pair.append(&open);
         toggle
@@ -1975,6 +2031,15 @@ fn build_control_center_widgets(
     {
         let revealer = sink_revealer.clone();
         let chevron = sink_chevron.clone();
+        let toggle = sink_toggle_btn.downgrade();
+        sink_toggle_btn.update_state(&[gtk4::accessible::State::Expanded(Some(false))]);
+        revealer.connect_reveal_child_notify(move |revealer| {
+            if let Some(b) = toggle.upgrade() {
+                b.update_state(&[gtk4::accessible::State::Expanded(Some(
+                    revealer.reveals_child(),
+                ))]);
+            }
+        });
         sink_toggle_btn.connect_clicked(move |_| {
             let next = !revealer.reveals_child();
             revealer.set_reveal_child(next);
@@ -2352,7 +2417,39 @@ fn build_control_center_widgets(
         }
     });
     let picker = crate::connectivity::Picker::new(runtime, &stack, &networks, &devices);
+    for (b, name) in [
+        (
+            &edit,
+            "Customize quick controls, project colors and widgets",
+        ),
+        (&settings, "Rusti Settings"),
+        (&session, "Session and devices"),
+        (&desk, "Rusti Desk"),
+        (&audio_link, "Audio devices and app mixer"),
+        (&audio_mute_btn, "Mute audio output"),
+        (&mic_mute_btn, "Mute microphone"),
+        (&media_prev_btn, "Previous track"),
+        (&media_next_btn, "Next track"),
+        (&media_play_btn, "Play or pause"),
+    ] {
+        access::label(b, name);
+    }
+    access::label(&audio_scale, "Output volume, percent");
+    access::label(&brightness_scale, "Screen brightness, percent");
+    pages::keyboard(
+        &window,
+        &stack,
+        action_tx.clone(),
+        [
+            (&settings, gdk::Key::s),
+            (&edit, gdk::Key::e),
+            (&session, gdk::Key::p),
+            (&audio_link, gdk::Key::a),
+            (&desk, gdk::Key::d),
+        ],
+    );
     window.set_child(Some(&stack));
+    GtkWindowExt::set_focus(&window, Some(&focus_btn));
 
     ControlCenterWidgets {
         tiles,
@@ -2471,6 +2568,7 @@ fn build_session_button(
         button.add_css_class("destructive");
     }
     button.set_has_frame(false);
+    access::label(&button, tooltip);
     button.set_tooltip_text(Some(tooltip));
 
     let weak = Rc::downgrade(&inner);
@@ -2535,7 +2633,6 @@ fn sync_toggle(
     deadline: Option<Instant>,
     detail: Option<&str>,
 ) {
-    use gtk4::{AccessibleTristate, accessible::State};
     set_css_class_active(button, "active", active);
     let timer = deadline
         .filter(|_| active)
@@ -2547,11 +2644,7 @@ fn sync_toggle(
     if label.text().as_str() != text {
         label.set_text(text);
     }
-    button.update_state(&[State::Pressed(if active {
-        AccessibleTristate::True
-    } else {
-        AccessibleTristate::False
-    })]);
+    access::pressed(button, active);
 }
 
 fn build_quick_tile(
@@ -2594,6 +2687,10 @@ fn build_quick_tile(
     button.set_child(Some(&content));
     button.set_has_frame(false);
     button.add_css_class("cc-toggle");
+    access::label(&button, title);
+    button.update_relation(&[gtk4::accessible::Relation::DescribedBy(&[
+        sub_label.upcast_ref()
+    ])]);
     (button, icon, sub_label)
 }
 
@@ -2640,6 +2737,8 @@ fn rebuild_sink_list(
         btn.set_has_frame(false);
         btn.add_css_class("cc-sink-item");
         set_css_class_active(&btn, "active", sink.is_active);
+        access::label(&btn, &sink.description);
+        access::pressed(&btn, sink.is_active);
         btn.set_tooltip_text(Some(&sink.description));
 
         let tx = action_tx.clone();
@@ -2704,6 +2803,8 @@ fn build_stream_row(
     let mute_icon = Image::from_icon_name(stream.mute_icon);
     mute_icon.set_pixel_size(14);
     let mute_btn = build_icon_button(&mute_icon, &["cc-icon-btn"]);
+    access::label(&mute_btn, &format!("Mute {}", stream.title));
+    access::pressed(&mute_btn, stream.muted);
     set_css_class_active(&mute_btn, "muted", stream.muted);
     mute_btn.set_tooltip_text(Some(if stream.muted {
         "Unmute application"
@@ -2723,6 +2824,7 @@ fn build_stream_row(
 
     let sync_guard = SliderSyncGuard::new();
     let scale = Scale::with_range(Orientation::Horizontal, 0.0, upper_vol, 1.0);
+    access::label(&scale, &format!("{} volume, percent", stream.title));
     scale.add_css_class("cc-slider");
     scale.set_draw_value(false);
     scale.set_hexpand(true);
@@ -2850,6 +2952,9 @@ fn sync_stream_rows(
                 }
             }
             row.mute_icon.set_icon_name(Some(stream.mute_icon));
+            access::label(&row.scale, &format!("{} volume, percent", stream.title));
+            access::label(&row.mute_btn, &format!("Mute {}", stream.title));
+            access::pressed(&row.mute_btn, stream.muted);
             set_css_class_active(&row.mute_btn, "muted", stream.muted);
             row.mute_btn.set_tooltip_text(Some(if stream.muted {
                 "Unmute application"
@@ -2918,6 +3023,8 @@ fn rebuild_charge_limit_presets(
         btn.set_has_frame(false);
         btn.add_css_class("cc-toggle");
         set_css_class_active(&btn, "active", is_current);
+        access::label(&btn, &format!("Battery charge limit · {preset}%"));
+        access::pressed(&btn, is_current);
         btn.set_sensitive(!is_current);
         btn.set_tooltip_text(Some(&format!(
             "Set battery charge stop threshold to {preset}%"
@@ -3159,6 +3266,7 @@ fn build_calendar_widgets(
         .decorated(false)
         .resizable(false)
         .build();
+    window.set_title(Some("Rusti Calendar"));
     window.add_css_class("rusti-calendar");
     window.set_default_size(CALENDAR_WIDTH_PX, -1);
 
@@ -3213,6 +3321,7 @@ fn build_calendar_widgets(
 
     let calendar = Calendar::new();
     calendar.add_css_class("rusti-calendar-widget");
+    access::label(&calendar, "Calendar date");
     calendar.set_show_heading(true);
     calendar.set_show_day_names(true);
 
@@ -3335,7 +3444,7 @@ impl TrayMenuHost {
         });
 
         *self.active_popover.borrow_mut() = Some(popover.clone());
-        popover.popup();
+        crate::bar::keyboard::show_menu(&popover);
     }
 }
 
@@ -3405,11 +3514,14 @@ fn populate_tray_menu_box(
             btn.set_sensitive(entry.enabled);
             btn.add_css_class("tray-menu-item");
             btn.add_css_class("tray-submenu-toggle");
+            access::label(&btn, &clean_label);
+            btn.update_state(&[gtk4::accessible::State::Expanded(Some(false))]);
 
             let rev_clone = revealer.clone();
             let chev_clone = chevron.clone();
-            btn.connect_clicked(move |_| {
+            btn.connect_clicked(move |b| {
                 let next = !rev_clone.reveals_child();
+                b.update_state(&[gtk4::accessible::State::Expanded(Some(next))]);
                 rev_clone.set_reveal_child(next);
                 chev_clone.set_icon_name(Some(if next {
                     "pan-down-symbolic"
@@ -3454,6 +3566,10 @@ fn populate_tray_menu_box(
         btn.add_css_class("tray-menu-item");
 
         let tx = action_tx.clone();
+        access::label(&btn, &clean_label);
+        if let Some(state) = entry.toggle_state.filter(|s| matches!(s, 0 | 1)) {
+            access::pressed(&btn, state == 1);
+        }
         let item_id_owned = item_id.to_owned();
         let menu_item_id = entry.id;
         let pop_weak = popover.downgrade();

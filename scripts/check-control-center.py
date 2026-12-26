@@ -269,8 +269,8 @@ def keyboard(work, env, compositor, run):
                          [(socket.SOL_SOCKET, socket.SCM_RIGHTS, args(fd.fileno()))])
         time.sleep(.2)
 
-        def key(code, ctrl=False, shift=False):
-            wire(6, 2, args(4 * ctrl | shift, 0, 0, 0))
+        def key(code, ctrl=False, shift=False, alt=False):
+            wire(6, 2, args(4 * ctrl | shift | 8 * alt, 0, 0, 0))
             for down in (1, 0):
                 wire(6, 1, args(int(time.monotonic() * 1000) & 0xffffffff, code, down))
                 time.sleep(.05)

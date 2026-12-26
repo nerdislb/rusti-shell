@@ -2,6 +2,7 @@ use super::{
     folders::Action,
     model::{Item, MODES, Target},
 };
+use crate::access;
 use gtk4::{
     Application, ApplicationWindow, Box, Button, Entry, Image, Label,
     Orientation::{Horizontal, Vertical},
@@ -98,6 +99,8 @@ impl Row {
     pub fn update(&self, item: Option<&Item>, active: bool, split: bool, combined: bool) {
         self.button.set_visible(item.is_some());
         let Some(item) = item else {
+            self.button.reset_property(gtk4::AccessibleProperty::Label);
+            self.button.reset_state(gtk4::AccessibleState::Selected);
             self.name.set_label("");
             self.detail.set_label("");
             self.icon.clear();
@@ -160,6 +163,23 @@ impl Row {
         self.detail
             .set_visible(combined || !split || matches!(item.target, Target::Project { .. }));
         self.arrow.set_visible(active);
+        access::label(&self.button, &item.name);
+        self.button
+            .update_state(&[gtk4::accessible::State::Selected(Some(active))]);
+    }
+
+    pub fn announce(&self, position: usize, total: usize, private: bool) {
+        let position = format!("{} of {total}", position + 1);
+        let message = if private {
+            position
+        } else {
+            format!(
+                "{} · {position}",
+                self.name.text().chars().take(100).collect::<String>()
+            )
+        };
+        self.button
+            .announce(&message, gtk4::AccessibleAnnouncementPriority::Medium);
     }
 }
 
@@ -197,6 +217,7 @@ impl Widgets {
             .default_width(width)
             .default_height(height)
             .build();
+        window.set_title(Some("Rusti Launcher"));
         window.add_css_class("rusti-launcher");
         window.init_layer_shell();
         window.set_namespace(Some("rusti-launcher"));
@@ -220,9 +241,13 @@ impl Widgets {
             .max_length(256)
             .build();
         entry.set_enable_undo(false);
+        entry.update_property(&[gtk4::accessible::Property::Description(
+            "Tab changes source. Up and Down select a result. Enter activates it. Escape closes.",
+        )]);
         search.append(&entry);
         let esc = button(&Label::new(Some("Esc")), "keycap");
         esc.set_valign(gtk4::Align::Center);
+        access::label(&esc, "Close launcher");
         search.append(&esc);
         let sources = Box::new(Horizontal, 3);
         sources.set_homogeneous(false);
@@ -241,6 +266,7 @@ impl Widgets {
                 inner.append(&title);
                 let tab = button(&inner, "source");
                 tab.set_hexpand(true);
+                access::label(&tab, name);
                 tab.set_tooltip_text(Some(name));
                 sources.append(&tab);
                 (tab, title)
@@ -434,6 +460,15 @@ impl Widgets {
 
     pub fn app_scope(&self, only: bool) {
         self.tabs[0].1.set_label(if only { "Apps" } else { "Alle" });
+        access::label(&self.tabs[0].0, if only { "Apps" } else { "All sources" });
+        access::label(
+            &self.entry,
+            if only {
+                "Search apps"
+            } else {
+                "Search all sources"
+            },
+        );
         self.entry.set_placeholder_text(Some(if only {
             "Apps suchen …"
         } else {
@@ -447,6 +482,12 @@ impl Widgets {
     }
 
     pub fn source(&self, i: usize, browsing: bool, favorites_only: bool) {
+        let title = if browsing {
+            "Wallpaper folder".to_owned()
+        } else {
+            format!("Search {}", NAMES[i])
+        };
+        access::label(&self.entry, &title);
         let wallpaper = MODES[i] == LauncherMode::Wallpaper;
         let clipboard = MODES[i] == LauncherMode::Clipboard;
         self.pin.set_visible(clipboard);
@@ -470,6 +511,7 @@ impl Widgets {
         self.status.set_tooltip_text(None);
         for (j, (tab, title)) in self.tabs.iter().enumerate() {
             select(tab, i == j);
+            access::pressed(tab, i == j);
             title.set_visible(i == j);
         }
         if browsing {

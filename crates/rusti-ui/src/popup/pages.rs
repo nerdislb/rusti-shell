@@ -6,6 +6,7 @@ use gtk4::{PolicyType, ScrolledWindow, Stack};
 pub(crate) fn back_button() -> Button {
     let back = Button::from_icon_name("go-previous-symbolic");
     back.set_tooltip_text(Some("Back to controls"));
+    crate::access::label(&back, "Back to controls");
     back.add_css_class("cc-icon-btn");
     back.add_css_class("cc-back");
     back
@@ -91,6 +92,7 @@ pub(super) fn duration_picker(
     activate: impl Fn(Option<std::time::Duration>) + Clone + 'static,
 ) {
     let (body, open) = make_detail(stack, name, title, link, None);
+    link.update_property(&[gtk4::accessible::Property::KeyShortcuts("Shift+F10 Menu")]);
     let click = gtk4::GestureClick::new();
     click.set_button(3);
     let show = open.clone();
@@ -154,8 +156,82 @@ pub(super) fn link(icon: &str, title: &str, class: &str) -> (Button, Label) {
     row.append(&Image::from_icon_name("go-next-symbolic"));
     let button = Button::new();
     button.set_child(Some(&row));
+    crate::access::label(&button, title);
+    button.update_relation(&[gtk4::accessible::Relation::DescribedBy(&[
+        value.upcast_ref()
+    ])]);
     button.add_css_class("cc-sink-toggle");
     button.add_css_class(class);
     button.set_has_frame(false);
     (button, value)
+}
+
+/// Route keyboard shortcuts through the same buttons as pointer actions. A
+/// draft or a confirmation must never be replaced by an overview shortcut.
+pub(super) fn keyboard(
+    window: &gtk4::ApplicationWindow,
+    stack: &Stack,
+    tx: async_channel::Sender<crate::bar::UiAction>,
+    links: [(&Button, gtk4::gdk::Key); 5],
+) {
+    use gtk4::{
+        accessible::Property,
+        gdk::{Key, ModifierType},
+        glib::Propagation::{Proceed, Stop},
+    };
+    let shortcuts = links.map(|(b, k)| {
+        let shortcut = format!(
+            "Alt+{}",
+            k.to_unicode().unwrap_or_default().to_ascii_uppercase()
+        );
+        b.update_property(&[Property::KeyShortcuts(&shortcut)]);
+        (b.downgrade(), k)
+    });
+    let key = gtk4::EventControllerKey::new();
+    let stack = stack.downgrade();
+    key.connect_key_pressed(move |control, k, _, mods| {
+        let Some(win) = control.widget().and_downcast::<gtk4::ApplicationWindow>() else {
+            return Proceed;
+        };
+        if win.has_css_class("leaving") {
+            return Stop;
+        }
+        let Some(stack) = stack.upgrade() else {
+            return Proceed;
+        };
+        let mods = mods & gtk4::accelerator_get_default_mod_mask();
+        if stack.visible_child_name().as_deref() != Some("controls") {
+            if k == Key::Left
+                && mods == ModifierType::ALT_MASK
+                && let Some(back) = stack.visible_child().and_then(|page| back_control(&page))
+            {
+                back.emit_clicked();
+                return Stop;
+            }
+            return Proceed;
+        }
+        if k == Key::F6 && (mods.is_empty() || mods == ModifierType::SHIFT_MASK) {
+            let _ = tx.try_send(crate::bar::UiAction::FocusBar(win, !mods.is_empty()));
+            return Stop;
+        }
+        if mods == ModifierType::ALT_MASK
+            && let Some((button, _)) = shortcuts.iter().find(|(_, code)| *code == k.to_lower())
+            && let Some(button) = button
+                .upgrade()
+                .filter(|b| b.is_mapped() && b.is_sensitive())
+        {
+            win.set_focus_visible(true);
+            button.emit_clicked();
+            return Stop;
+        }
+        Proceed
+    });
+    window.add_controller(key);
+}
+
+pub(super) fn back_control(root: &gtk4::Widget) -> Option<Button> {
+    if root.has_css_class("cc-back") {
+        return root.clone().downcast().ok();
+    }
+    crate::access::children(root).find_map(|child| back_control(&child))
 }

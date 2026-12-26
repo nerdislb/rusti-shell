@@ -349,7 +349,14 @@ impl DaemonState {
         self.backdrop.finish_exit();
     }
 
+    fn release_bars(&self) {
+        for (_, bar) in &self.bars {
+            bar.release_bar();
+        }
+    }
+
     fn close_all_popups(&self) {
+        self.release_bars();
         self.close_backdrop_popups();
         self.tray_menu.close();
         self.dock_menu.close();
@@ -502,6 +509,7 @@ impl DaemonState {
     }
 
     fn toggle_control_center(&self) {
+        self.release_bars();
         self.control_center
             .set_panel(&self.config_store.config().control_center);
         let opening = !self.control_center.is_open();
@@ -1283,6 +1291,25 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                 UiAction::ToggleOverview => {
                     state_for_ui_actions.borrow().toggle_overview(None);
                 }
+                UiAction::FocusBar(source, last) => {
+                    let st = state_for_ui_actions.borrow();
+                    if let Some(target) = st.control_center.keyboard_target(&source) {
+                        st.release_bars();
+                        if st
+                            .bars
+                            .iter()
+                            .any(|(m, b)| *m == target && b.focus_bar(last))
+                        {
+                            st.control_center.hide();
+                            st.backdrop.finish_exit();
+                        } else {
+                            source.announce(
+                                "No bar controls available",
+                                gtk4::AccessibleAnnouncementPriority::Medium,
+                            );
+                        }
+                    }
+                }
                 UiAction::ToggleControlCenter => {
                     state_for_ui_actions.borrow().toggle_control_center();
                 }
@@ -1323,6 +1350,7 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                     dock_menu.close();
                 }
                 UiAction::Dock(DockAction::FocusWindow { window_id }) => {
+                    state_for_ui_actions.borrow().release_bars();
                     let (dock_menu, focus_action) = {
                         let st = state_for_ui_actions.borrow();
                         (
@@ -2352,6 +2380,7 @@ fn handle_open_tray_menu(
     item_id: String,
     anchor_widget: gtk4::Widget,
 ) {
+    let keyboard = anchor_widget.has_focus() && anchor_widget.has_css_class("bar-key-target");
     let (stable_parent, pointing_to, req_gen, client, ui_action_tx) = {
         let st = state.borrow();
         st.close_backdrop_popups();
@@ -2386,6 +2415,10 @@ fn handle_open_tray_menu(
                 if st.tray_menu.current_generation() != req_gen {
                     return;
                 }
+                // An asynchronous menu must not take focus back after Esc.
+                if keyboard && (!anchor_widget.has_focus() || !anchor_widget.is_mapped()) {
+                    return;
+                }
                 if stable_parent.root().is_none() {
                     return;
                 }
@@ -2410,7 +2443,11 @@ fn handle_open_dock_menu(
 ) {
     let prepared = {
         let st = state.borrow();
-        st.close_all_popups();
+        // Preserve the requesting bar's temporary keyboard focus for its
+        // native popover. A pointer press has already left keyboard mode.
+        st.close_backdrop_popups();
+        st.dock_menu.close();
+        st.tray_menu.close();
 
         let Some((stable_parent, pointing_to)) = resolve_bar_menu_anchor(&st.bars, anchor_widget)
         else {

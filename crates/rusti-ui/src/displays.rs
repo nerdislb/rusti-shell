@@ -135,6 +135,7 @@ impl Displays {
                 .collect();
             let picker =
                 DropDown::from_strings(&modes.iter().map(String::as_str).collect::<Vec<_>>());
+            crate::access::label(&picker, &format!("Display mode · {}", screen.name));
             if modes.len() == 1 {
                 self.caption(&modes[0]);
             } else {
@@ -153,6 +154,7 @@ impl Displays {
                 labels.push("Choose a position");
             }
             let side = DropDown::from_strings(&labels);
+            crate::access::label(&side, "External display relative to laptop");
             side.set_selected(pos.unwrap_or(4) as u32);
             self.fields.append(&side);
             selectors.push(side);

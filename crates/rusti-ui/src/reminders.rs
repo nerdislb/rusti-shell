@@ -232,6 +232,9 @@ impl View {
             .tooltip_text("Add reminder")
             .css_classes(["reminder-add"])
             .build();
+        crate::access::label(&time, "Reminder time, hours and minutes");
+        crate::access::label(&title, "Reminder title");
+        crate::access::label(&add, "Add reminder");
         form.append(&time);
         form.append(&title);
         form.append(&add);
@@ -305,6 +308,7 @@ impl View {
         }
         view.render();
         let weak = Rc::downgrade(controller);
+        crate::access::label(&view.refresh, "Refresh iCloud calendars");
         view.refresh.connect_clicked(move |_| {
             if let Some(controller) = weak.upgrade() {
                 controller.refresh_agenda();
@@ -384,6 +388,10 @@ impl View {
                 .tooltip_text("Delete reminder")
                 .css_classes(["reminder-remove"])
                 .build();
+            crate::access::label(
+                &remove,
+                &format!("Delete reminder · {} · {}", at.text(), item.1),
+            );
             let item = item.clone();
             let controller = self.controller.clone();
             remove.connect_clicked(move |_| controller.submit(Change::Remove(item.clone())));

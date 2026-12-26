@@ -452,6 +452,21 @@ print('{{"agents":{{"blocked":3,"error":0,"finished":0,"working":0,"idle":0}}}}'
         assert widget(Gtk.Label, lambda w: w.get_text() == "North  ·  1")
         widget(Gtk.Expander, lambda w: True).set_expanded(True)
         controls = [w for w in descendants(app.body) if isinstance(w, Gtk.Entry)]
+        Gdk = env["Gdk"]
+        controls[0].set_text("Draft")
+        controls[0].grab_focus()
+        assert not app.key(None, Gdk.KEY_F6, 0, Gdk.ModifierType.CONTROL_MASK)
+        assert app.key(None, Gdk.KEY_F6, 0, 0) and app.win.get_focus() == app.nav["Tasks"]
+        assert app.key(None, Gdk.KEY_F6, 0, Gdk.ModifierType.SHIFT_MASK)
+        assert app.win.get_focus().is_ancestor(controls[0]) and controls[0].get_text() == "Draft"
+        assert app.key(None, Gdk.KEY_F6, 0, 0)
+        app.go("Shortcuts")
+        assert app.key(None, Gdk.KEY_F6, 0, 0)
+        assert app.win.get_focus() == app.refresh_button
+        app.go("Tasks")
+        widget(Gtk.Expander, lambda w: True).set_expanded(True)
+        controls = [w for w in descendants(app.body) if isinstance(w, Gtk.Entry)]
+        print("Desk: F6 restores draft focus, ignores modifiers and drops stale targets OK")
         for field, value in zip(controls, ("From Desk","West",str(folder),str(note)), strict=True):
             field.set_text(value)
         controls[0].emit("activate")

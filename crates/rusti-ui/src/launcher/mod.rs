@@ -699,7 +699,10 @@ impl Palette {
                     _ => {}
                 }
             }
+            let alt = (state & gtk4::accelerator_get_default_mod_mask()) == gdk::ModifierType::ALT_MASK;
             match key {
+                Key::Home if alt => p.step_page(-(p.hits.borrow().len() as isize)),
+                Key::End if alt => p.step_page(p.hits.borrow().len() as isize),
                 Key::Escape => p.escape(),
                 Key::Return | Key::KP_Enter => p.activate(),
                 Key::Down => p.step(1),
@@ -1281,11 +1284,22 @@ impl Palette {
         self.feedback.set(false);
         let n = self.hits.borrow().len();
         if n > 0 && !self.activating.get() {
-            self.feedback.set(false);
             let next = model::step_cursor(self.cursor.get(), n, delta, wrap);
             self.navigated.set(true);
             self.cursor.set(next);
             self.render();
+            self.ui.rows[next - self.offset()].announce(
+                next,
+                n,
+                matches!(self.mode.get(), Mode::Clipboard | Mode::Notes)
+                    || self.items(|items| {
+                        self.hits
+                            .borrow()
+                            .get(next)
+                            .and_then(|i| items.get(*i))
+                            .is_none_or(|item| matches!(item.target, Target::Note { .. }))
+                    }),
+            );
         }
     }
     // Do not restart the session for title/focus events on the same window.
@@ -1476,6 +1490,22 @@ impl Palette {
             };
             Some((label, wallpaper_path))
         });
+        if let Some(row) = self
+            .ui
+            .rows
+            .get(cursor - self.offset())
+            .filter(|_| cursor < hits.len())
+        {
+            self.ui
+                .entry
+                .update_relation(&[gtk4::accessible::Relation::ActiveDescendant(
+                    row.button.upcast_ref(),
+                )]);
+        } else {
+            self.ui
+                .entry
+                .reset_relation(gtk4::AccessibleRelation::ActiveDescendant);
+        }
         drop(projects);
         drop(conflicts);
         drop(hits);

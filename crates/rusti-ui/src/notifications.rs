@@ -136,6 +136,12 @@ fn card(e: &NotificationEntry, tx: &Sender) -> GtkBox {
     outer.append(&head);
     let content = GtkBox::new(Orientation::Vertical, 3);
     let title = plain(&e.summary, 128);
+    let subject = if title.is_empty() {
+        source.text().to_string()
+    } else {
+        format!("{} · {title}", source.text())
+    };
+    crate::access::label(&dismiss, &format!("Dismiss · {subject}"));
     if !title.is_empty() {
         content.append(&label(&title, "notification-title"));
     }
@@ -162,6 +168,7 @@ fn card(e: &NotificationEntry, tx: &Sender) -> GtkBox {
         }
         open.set_tooltip_text(Some(&caption));
         open.set_child(Some(&content));
+        crate::access::label(&open, &format!("{caption} · {subject}"));
         bind(&open, cmd, tx);
         outer.append(&open);
     } else if content.first_child().is_some() {
@@ -192,6 +199,12 @@ fn card(e: &NotificationEntry, tx: &Sender) -> GtkBox {
             },
             "notification-caption",
         )));
+        let action = if caption.is_empty() {
+            "Action"
+        } else {
+            &caption
+        };
+        crate::access::label(&b, &format!("{action} · {subject}"));
         b.add_css_class("notification-action");
         bind(&b, cmd, tx);
         row.append(&b);
@@ -463,6 +476,16 @@ impl History {
         {
             return;
         }
+        // Removed rows carry revision-specific actions. Never leave Enter
+        // pointing at the next notification after someone replaces a card.
+        if self
+            .list
+            .root()
+            .and_then(|root| root.focus())
+            .is_some_and(|w| w.is_ancestor(&self.list))
+        {
+            self.filter.grab_focus();
+        }
         self.reset();
         self.filtered = self.filter.is_active();
         self.read.set_sensitive(s.unread > 0);
@@ -487,6 +510,7 @@ impl History {
                 row.append(&heading);
                 let remove = Button::with_label("Dismiss group");
                 remove.add_css_class("cc-sink-toggle");
+                remove.update_property(&[gtk4::accessible::Property::Description(name)]);
                 remove.add_css_class("cc-dismiss-group");
                 bind(
                     &remove,

@@ -1175,8 +1175,24 @@ def btn(text,fn,style=""):
     return b
 
 
+def named(widget, name):
+    """Use a stable name even after typing replaces an entry's placeholder."""
+    if isinstance(widget, Gtk.Button):
+        # set_child replaces the original label, not its implicit relation.
+        widget.reset_relation(Gtk.AccessibleRelation.LABELLED_BY)
+    widget.update_property([Gtk.AccessibleProperty.LABEL], [name])
+    return widget
+
+
+def describe(button, subject):
+    # Repeated actions keep their visible label. Read only the visible subject,
+    # never snippet contents, the full task path or the agent's prompt.
+    button.update_property([Gtk.AccessibleProperty.DESCRIPTION], [subject])
+    return button
+
+
 def entry(hint,limit=100):
-    return Gtk.Entry(placeholder_text=hint, max_length=limit, hexpand=True)
+    return named(Gtk.Entry(placeholder_text=hint, max_length=limit, hexpand=True), hint)
 
 
 def append(row,*children):
@@ -1212,6 +1228,11 @@ def desk_style():
     .rusti-desk entry, .rusti-desk textview text {color:@rd_fg; background:@rd_surface; caret-color:@rd_fg;}
     .rusti-desk entry {border: 1px solid @rd_border; border-radius: 9px; padding:6px 12px;}
     .rusti-desk entry:focus-within {border-color:@rd_accent;}
+    .rusti-desk button:focus-visible, .rusti-desk checkbutton:focus-visible,
+    .rusti-desk expander:focus-visible, .rusti-desk dropdown:focus-within,
+    .rusti-desk entry:focus-within, .rusti-desk textview:focus-within {
+        outline:2px solid currentColor; outline-offset:-3px;
+    }
     .rusti-desk dropdown > button {background:@rd_surface; color:@rd_fg;}
     .rusti-desk entry placeholder {color:@rd_muted;}
     .rusti-desk textview {padding: 12px; background:@rd_surface;}
@@ -1274,10 +1295,13 @@ class Desk(Gtk.Application):
         nav.add_css_class("desk-nav")
         self.nav={}
         nav.append(label("RUSTI DESK","desk-brand"))
+        self.content_focus=None
         icons=["x-office-calendar","view-list","view-grid","utilities-terminal","folder","edit-paste","input-keyboard","focus-windows","emblem-system","document-save","document-revert"]
         for name,icon in zip(self.pages,icons):
             b=btn(name,lambda n=name:self.go(n),"flat")
             b.set_child(append(box(True,12),Gtk.Image.new_from_icon_name(icon+"-symbolic"),label(name)))
+            named(b, name)
+            describe(b, "F6 switches between navigation and content")
             nav.append(b)
             self.nav[name]=b
         nav.append(Gtk.Box(vexpand=True))
@@ -1289,7 +1313,11 @@ class Desk(Gtk.Application):
         self.scroll = Gtk.ScrolledWindow(hexpand=True,vexpand=True)
         self.scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
         self.note=label("","desk-status")
-        self.win.set_child(append(box(True,0),nav,append(box(gap=0),self.scroll,self.note)))
+        self.note.connect("notify::label", self.status_changed)
+        rail = Gtk.ScrolledWindow(child=nav)
+        rail.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        rail.set_propagate_natural_width(True)
+        self.win.set_child(append(box(True,0),rail,append(box(gap=0),self.scroll,self.note)))
         keys=Gtk.EventControllerKey()
         keys.connect("key-pressed",self.key)
         self.win.add_controller(keys)
@@ -1297,12 +1325,39 @@ class Desk(Gtk.Application):
         if VERSION.is_file():
             self.task(self.version_info, self.show_build)
         self.win.present()
+        self.nav[self.page].grab_focus()
 
-    def key(self,_,key,*args):
-        if key == Gdk.KEY_Escape:
+    def status_changed(self, note, _):
+        if note.get_label() and self.win.is_active():
+            note.announce(note.get_label(), Gtk.AccessibleAnnouncementPriority.MEDIUM)
+
+    def key(self, _, key, code, state):
+        mods = state & Gtk.accelerator_get_default_mod_mask()
+        focus = self.win.get_focus()
+        if focus and focus.get_ancestor(Gtk.Popover):
+            return False
+        if key == Gdk.KEY_F6 and mods in (0, Gdk.ModifierType.SHIFT_MASK):
+            self.win.set_focus_visible(True)
+            if focus and focus.is_ancestor(self.body):
+                self.content_focus = focus
+                self.nav[self.page].grab_focus()
+            else:
+                target = self.content_focus
+                if not (target and target.is_ancestor(self.body) and target.get_mapped()
+                        and target.is_sensitive() and target.grab_focus()):
+                    self.body.child_focus(Gtk.DirectionType.TAB_FORWARD)
+            return True
+        if key == Gdk.KEY_Escape and not mods:
             self.win.close()
             return True
         return False
+
+    def before_refresh(self, section):
+        # If live rows change, do not move Enter to an unrelated replacement.
+        focus = self.win.get_focus()
+        if focus and focus.is_ancestor(section):
+            self.refresh_button.grab_focus()
+            self.refresh_button.announce("List changed", Gtk.AccessibleAnnouncementPriority.MEDIUM)
 
     def guard(self,fn):
         try:
@@ -1339,6 +1394,8 @@ class Desk(Gtk.Application):
         return btn(name,lambda:self.guard(fn),style)
 
     def row(self,text,*buttons):
+        for button in buttons:
+            describe(button, text.splitlines()[0] if text else "")
         row=append(box(True),label(text),*buttons)
         row.add_css_class("desk-item")
         self.add(row)
@@ -1351,9 +1408,14 @@ class Desk(Gtk.Application):
         self.go(self.page)
 
     def go(self,page):
+        focus = self.win.get_focus()
+        from_content = bool(focus and focus.is_ancestor(self.scroll))
+        self.content_focus = None
         self.generation+=1
         self.page=page
         for name,b in self.nav.items():
+            b.update_state([Gtk.AccessibleState.PRESSED], [
+                int(Gtk.AccessibleTristate.TRUE if name == page else Gtk.AccessibleTristate.FALSE)])
             b.remove_css_class("suggested-action")
             if name==page:
                 b.add_css_class("suggested-action")
@@ -1363,9 +1425,11 @@ class Desk(Gtk.Application):
         self.scroll.set_child(self.body)
         self.scroll.set_min_content_width(430)
         self.scroll.get_vadjustment().set_value(0)
-        self.add(append(box(True),label(page,"desk-title"),
-                        self.action("Refresh",lambda:self.go(page),"flat")))
+        self.refresh_button = describe(self.action("Refresh",lambda:self.go(page),"flat"), page)
+        self.add(append(box(True),label(page,"desk-title"),self.refresh_button))
         self.guard(getattr(self,page.lower()))
+        if from_content:
+            self.refresh_button.grab_focus()
 
     def launch(self,name):
         run(["rustictl",*ACTIONS[name]])
@@ -1464,7 +1528,9 @@ class Desk(Gtk.Application):
                         require(r in rows, "Task changed. Refresh the list.")
                         rows.remove(r)
                     self.change(lambda: update(TASKS, remove))
-                self.add(append(box(True), open_button, self.action("Done", done, "flat")))
+                named(open_button, "Open agent · " + task["title"])
+                finish = describe(self.action("Done", done, "flat"), task["title"])
+                self.add(append(box(True), open_button, finish))
                 remaining -= 1
         if compact and total > 4:
             self.add(self.action(f"Show all {total} tasks", lambda: self.go("Tasks")))
@@ -1537,6 +1603,7 @@ class Desk(Gtk.Application):
             if previous == result:
                 return
             previous = result
+            self.before_refresh(details)
             while child := details.get_first_child():
                 details.remove(child)
             if not data:
@@ -1551,12 +1618,14 @@ class Desk(Gtk.Application):
                 details.append(append(box(True),label(f"{name}   ·   {count}","desk-section"),
                     self.action("Open space",lambda s=sid,r=revision:self.task(
                         lambda:select_agent(program,window,s,r),lambda _:None),"flat")))
+                describe(details.get_last_child().get_last_child(), name)
                 for rank,title,state,tid,stamp in rows:
                     row=append(box(True),label(title),label(state,"desk-note"),
                         self.action("Open",lambda s=sid,r=revision,t=(tid,stamp):self.task(
                             lambda:select_agent(program,window,s,r,t),lambda _:None),
                                     "suggested-action" if rank<2 else ""))
                     row.add_css_class("desk-item")
+                    describe(row.get_last_child(), title)
                     details.append(row)
 
         def refresh():
@@ -1569,6 +1638,7 @@ class Desk(Gtk.Application):
                 if result is None:
                     previous = None
                     summary.set_label("Agent status unavailable. Retrying…")
+                    self.before_refresh(details)
                     while child := details.get_first_child():
                         details.remove(child)
                 else:
@@ -1607,6 +1677,7 @@ class Desk(Gtk.Application):
         key = context_key(ws, project)
         picker = Gtk.DropDown.new_from_strings(list(catalog))
         picker.set_hexpand(True)
+        named(picker, "Project workspace")
         picker.set_selected(list(catalog).index(ws))
         def switch(widget, _):
             if widget.get_selected_item():
@@ -1673,6 +1744,7 @@ class Desk(Gtk.Application):
                     row = append(box(True), label(title), label(state,"desk-note"),
                         self.action("Open", lambda t=(tid,stamp):jump(t), "suggested-action" if rank<2 else ""))
                     row.add_css_class("desk-item")
+                    describe(row.get_last_child(), title)
                     agents.append(row)
                 if not rows:
                     agents.append(label("No agents in this group.", "desk-note"))
@@ -1688,6 +1760,7 @@ class Desk(Gtk.Application):
                 choices.append(link)
                 labels.append("Linked group offline")
             drop = Gtk.DropDown.new_from_strings(labels)
+            named(drop, "Linked agent group")
             drop.set_hexpand(True)
             drop.set_selected(choices.index(pending_link if pending_link in choices else link))
             def assign():
@@ -1719,9 +1792,11 @@ class Desk(Gtk.Application):
             branch.set_label("Git   ·   "+(git or ""))
             branch.set_visible(bool(git))
             if previous is None or previous[1] != groups or previous[3] != group:
+                self.before_refresh(agents)
                 draw_agents(groups, group)
             active = (desktop or {}).get(ws)
             if previous is None or (previous[0] or {}).get(ws) != active or (desktop is None) != (previous[0] is None):
+                self.before_refresh(windows)
                 while child := windows.get_first_child():
                     windows.remove(child)
                 rows = active[2] if active else []
@@ -1737,6 +1812,7 @@ class Desk(Gtk.Application):
                         self.task(lambda:jump_window(ws, project, wid, window), lambda _:None)
                     row = append(box(True),label(title),self.action("Focus",focus))
                     row.add_css_class("desk-item")
+                    describe(row.get_last_child(), title)
                     windows.append(row)
             previous = result
             GLib.timeout_add_seconds(4,refresh)
@@ -1786,6 +1862,7 @@ class Desk(Gtk.Application):
         self.section("Saved snippets")
         self.add(label("Saved locally as plain text. Keep passwords and private keys out of this list.","desk-note"))
         title,body=entry("Name",60),Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        named(body, "Snippet text")
         scroll=Gtk.ScrolledWindow(min_content_height=78,child=body)
         def add():
             buf=body.get_buffer()
@@ -1805,13 +1882,29 @@ class Desk(Gtk.Application):
                 lambda:update("desk-snippets.json",lambda rows:rows.remove(x)))))
 
     def shortcuts(self):
+        self.section("Keyboard navigation")
+        for keyspec,meaning in [
+                ("F6", "Desk · switch between sidebar and content"),
+                ("↑ ↓", "Desk · choose a page, then press Enter"),
+                ("F6 / Shift+F6", "Control Center · first / last bar button"),
+                ("↑ ↓ · Home · End", "Bar · move between controls, Enter to activate"),
+                ("F6 · Esc", "Bar · return to controls or leave the bar"),
+                ("Alt+S / E / P", "Controls · settings / customize / session"),
+                ("Alt+A / D", "Controls · audio / Rusti Desk"),
+                ("Alt+←", "Details · back to controls"),
+                ("Shift+F10", "Focus, Quiet mode or Caffeine · set duration"),
+                ("Shift+F10", "Dock or supported tray icon · open menu"),
+                ("Alt+Home / End", "Launcher · first / last result")]:
+            self.row(keyspec+"     ·     "+meaning)
+        self.section("Session shortcuts")
         self.add(label("Choose a Rusti shortcut and type its replacement. Umbriel checks the file before it is saved.","desk-note"))
         path=CONF/"umbriel.toml"
         source=read(path,1024*1024,False)
         keys=bindings(source)
         require(keys,"No editable Rusti keys.")
         picker=Gtk.DropDown.new_from_strings([k+"   ·   "+v.removeprefix("rustictl ") for k,v in keys.items()])
-        chord=entry("Mod+Ctrl+J",64)
+        named(picker, "Shortcut action")
+        chord=named(entry("Mod+Ctrl+J",64), "New shortcut")
         def apply():
             change_shortcut(source,list(keys)[picker.get_selected()],chord.get_text().strip())
             self.go("Shortcuts")
@@ -1901,12 +1994,14 @@ class Desk(Gtk.Application):
             name = entry("Exact ID, e.g. mpv", 128)
             name.set_text(initial["app"])
             self.add(name)
+            name.grab_focus()
             chooser = box()
             self.add(chooser)
             def show_choices(choices):
                 if not choices:
                     return
                 picker = Gtk.DropDown.new_from_strings(["Choose an open application…", *choices])
+                named(picker, "Open application")
                 def choose(widget, _):
                     index = widget.get_selected()
                     if 1 <= index <= len(choices):
@@ -1916,6 +2011,7 @@ class Desk(Gtk.Application):
             self.task(window_ids, show_choices)
             self.section("Apply this profile")
             when = Gtk.DropDown.new_from_strings(["While focused", "While any window is open"])
+            named(when, "When to apply this profile")
             when.set_selected(int(initial["background"]))
             self.add(when)
             self.section("Effects")
@@ -1953,6 +2049,9 @@ class Desk(Gtk.Application):
                          self.action("Disable" if rule["enabled"] else "Enable", lambda n=i: toggle(n)),
                          self.action("Remove", lambda n=i: store(rows[:n]+rows[n+1:]), "flat"))
             row.add_css_class("desk-item")
+            for button in row:
+                if isinstance(button, Gtk.Button):
+                    describe(button, rule["app"])
             self.add(row)
 
     def settings(self):
@@ -2133,6 +2232,7 @@ class Desk(Gtk.Application):
         self.section("Choose a saved version")
         select = Gtk.DropDown.new_from_strings([
             f"{local_stamp(r['time'])}   ·   {caption(r)}" for r in rows])
+        named(select, "Saved version to inspect")
         select.set_selected(initial)
         self.add(select)
         results = box()

@@ -1,0 +1,32 @@
+/* Inset so overflow clipping and narrow outputs cannot swallow the ring.
+   Use the foreground, not project or status colours, for keyboard focus. */
+.rusti-control-center button:focus-visible,
+.rusti-control-center switch:focus-visible,
+.rusti-control-center scale:focus-visible,
+.rusti-control-center checkbutton:focus-visible,
+.rusti-control-center dropdown:focus-within,
+.rusti-control-center spinbutton:focus-within,
+.rusti-control-center entry:focus-within,
+.rusti-calendar button:focus-visible,
+.rusti-calendar entry:focus-within,
+.rusti-calendar calendar:focus-visible,
+.rusti-widget-dashboard button:focus-visible,
+.rusti-bar.navigating button:focus,
+.rusti-tray-menu button:focus-visible,
+.rusti-dock-menu button:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: -2px;
+}
+/* A filled workspace already has the accent background. Separate its
+   inset focus ring from both the surrounding bar and the fill. */
+.rusti-bar.navigating button.workspace.focused:focus {
+    outline-color: @rusti_fg;
+    outline-offset: -2px;
+    box-shadow: inset 0 0 0 4px @rusti_bg;
+}
+.rusti-launcher .search-line:focus-within {
+    box-shadow: inset 0 -2px @rusti_accent;
+}
+.rusti-launcher .result.chosen {
+    box-shadow: inset 3px 0 @rusti_fg, inset 0 0 0 1px @rusti_accent;
+}
