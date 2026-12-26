@@ -88,6 +88,69 @@ class Recovery(unittest.TestCase):
         resume(row, project, plans[1])
         assert self.calls[-1] == ["rustictl", "open-space", "--expect", project["project"], "--", "Atlas"]
 
+    def test_ambiguous_running_window_does_not_count_or_launch(self):
+        row = self.record()
+        self.empty()
+        index = {"notes":{"notes"}, "alpha":{"alpha","notes"}}
+        self.d["session_apps"] = lambda: index
+        missing = self.d["inspect_session"](row)[0]
+        self.windows.append(dict(workspace="w1",app_id="alpha"))
+        self.spaces[0]["window_count"] = 1
+        assert "Ambiguous" in self.d["inspect_session"](row)[0]
+        with self.assertRaises(self.d["Stale"]):
+            self.d["resume_space"](row, row["spaces"][0], missing)
+        assert not self.calls
+        self.windows.append(dict(workspace="w1",app_id="notes"))
+        self.spaces[0]["window_count"] = 2
+        assert "Already running" in self.d["inspect_session"](row)[0][1]
+
+    def test_duplicate_names_do_not_hide_unique_targets(self):
+        self.empty()
+        self.spaces.extend(dict(self.spaces[1], name="Scratch", id=i) for i in ("m1","m2"))
+        snapshot = self.d["desktop_state"]()
+        assert snapshot["Atlas"][0]=="w2" and not snapshot["Scratch"]
+        assert "Scratch" in self.d["capture_session"]()
+        saved, = self.d["session_history"]()[0]["spaces"]
+        assert saved["name"]=="Atlas"
+
+    def test_dash_project_uses_checked_open_space_only(self):
+        self.empty()
+        self.d["add_project"]("-Test",str(self.config.parent),["Editor"])
+        self.spaces[1]["name"]="-Test"
+        row=self.record()
+        target, = row["spaces"]
+        plan, = self.d["inspect_session"](row)
+        self.d["resume_space"](row, target, plan)
+        assert self.calls == [["rustictl","open-space","--expect",target["project"],"--","-Test"]]
+        self.d["save"](self.d["PROJECTS"], [])
+        with self.assertRaises(self.d["Stale"]):
+            self.d["resume_space"](row, target, plan)
+        assert len(self.calls)==1
+
+    def test_stale_resume_can_retry_but_double_launch_stays_blocked(self):
+        from types import SimpleNamespace
+        row = self.record()
+        self.empty()
+        target, _ = row["spaces"]
+        plan, _ = self.d["inspect_session"](row)
+        warnings = []
+        ui = SimpleNamespace(resuming={},note=SimpleNamespace(set_label=warnings.append),
+                             confirm_recovery=lambda title,text,action,start:start())
+        confirm = self.d["Desk"].confirm_resume
+        with self.assertRaises(self.d["Stale"]):
+            confirm(ui, row, target, ("old",*plan[1:]))
+        assert not self.calls and not ui.resuming
+        from unittest.mock import patch
+        def unavailable():
+            raise OSError("Temporary IPC failure")
+        with patch.dict(self.d, workspace_snapshot=unavailable):
+            with self.assertRaises(OSError):
+                confirm(ui, row, target, plan)
+        assert not self.calls and not ui.resuming
+        confirm(ui, row, target, plan)
+        confirm(ui, row, target, plan)
+        assert self.calls.count("launch")==1 and "already requested" in warnings[0]
+
     def test_stale_selection_never_switches(self):
         row = self.record()
         self.empty()

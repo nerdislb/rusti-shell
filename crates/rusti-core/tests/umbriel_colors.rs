@@ -76,3 +76,17 @@ fn export_respects_busy_directory_and_preserves_previous_colors() {
     guard.unlock().expect("unlock");
     export_umbriel_colors(dir.path(), &ThemeConfig::default()).expect("export");
 }
+
+#[test]
+fn export_waits_for_a_short_checkpoint() {
+    let dir = tempfile::tempdir().expect("dir");
+    let guard = fs::File::open(dir.path()).expect("open");
+    guard.try_lock().expect("lock");
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(32));
+        guard.unlock().expect("unlock");
+    });
+    export_umbriel_colors(dir.path(), &ThemeConfig::default()).expect("export after unlock");
+    release.join().expect("release");
+    assert!(dir.path().join("umbriel-colors.toml").is_file());
+}

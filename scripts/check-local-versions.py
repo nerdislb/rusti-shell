@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Exercise rusti-version on synthetic pairs under a temporary unprivileged prefix."""
 from pathlib import Path
+import fcntl
 import hashlib
 import json
 import os
@@ -59,13 +60,51 @@ class Versions(unittest.TestCase):
         self.assertIsNone(data["running"])
         return data["selected"], data["previous"]
 
-    def test_stage_select_and_verify_desktop_pair(self):
+    def staging(self):
         stage = SOURCE.with_name("rusti-stage").read_text()
         prefix = "root=/usr/local/lib/rusti/desktop"
         self.assertEqual(stage.count(prefix), 1)
         self.assertEqual(stage.count("$EUID = 0"), 1)
         stage = stage.replace(prefix, "root=" + shlex.quote(str(self.root)))
         stage = stage.replace("$EUID = 0", f"$EUID = {os.geteuid()}")
+        return ["/bin/bash", "-c", stage, "stage-copy"]
+
+    def test_stage_refuses_links_and_cleans_failed_copy(self):
+        build = self.root / "build"
+        build.mkdir()
+        (build / "rustid").write_text("fixture")
+        (build / "rustid").chmod(0o755)
+        sentinel = self.root / ".stage-unrelated"
+        sentinel.mkdir()
+        cmd = self.staging() + ["1-failure", build]
+        for linked in (False, True):
+            if linked:
+                (build / "rustictl").symlink_to(build / "rustid")
+            self.assertNotEqual(sp.run(cmd, timeout=5).returncode, 0)
+            self.assertEqual(list(self.root.glob(".stage-*")), [sentinel])
+            self.assertFalse((self.root / "releases/1-failure").exists())
+            self.assertEqual(self.state(), (A, None))
+
+    def test_staging_waits_for_selection_then_rechecks_destination(self):
+        fd = os.open(self.root, os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            cmd = self.staging() + ["1-pair", self.root / "releases" / B]
+            with sp.Popen(cmd) as child:
+                try:
+                    with self.assertRaises(sp.TimeoutExpired):
+                        child.wait(timeout=.2)
+                    target = self.root / "releases/1-pair"
+                    target.mkdir()
+                finally:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                self.assertNotEqual(child.wait(timeout=5), 0)
+                self.assertEqual(list(target.iterdir()), [])
+                self.assertEqual(list(self.root.glob(".stage-*")), [])
+        finally:
+            os.close(fd)
+
+    def test_stage_select_and_verify_desktop_pair(self):
         build, bins = self.root / "build", self.root / "bin"
         build.mkdir()
         bins.mkdir()
@@ -76,7 +115,7 @@ class Versions(unittest.TestCase):
             exe.chmod(0o755)
             (bins / binary).symlink_to(self.link / binary)
         (bins / "rusti-session").write_text("separate helper")
-        sp.run(["/bin/bash", "-c", stage, "stage-copy", name, build], check=True, timeout=5)
+        sp.run(self.staging() + [name, build], check=True, timeout=5)
         self.assertEqual(self.state(), (A, None))
         self.call("select", name)
         cmd = ["/bin/bash", SOURCE.with_name("verify-rusti-install.sh"), "--offline",

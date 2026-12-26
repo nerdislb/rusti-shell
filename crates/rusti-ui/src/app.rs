@@ -97,6 +97,7 @@ struct DaemonState {
     profiles: crate::profiles::Profiles,
     focus_timer: Option<glib::SourceId>,
     config_reloads: u64,
+    export_error: Option<String>,
     ui_action_tx: async_channel::Sender<UiAction>,
     backdrop: PopupBackdrop,
     control_center: ControlCenterPopup,
@@ -145,7 +146,9 @@ impl DaemonState {
             uptime_secs: self.started_at.elapsed().as_secs(),
             outputs,
             config_reloads: self.config_reloads,
-            last_error: self.combined_last_error(),
+            last_error: self
+                .combined_last_error()
+                .or_else(|| self.export_error.clone()),
             caffeine_active: self.services.inhibitors.caffeine,
             lid_awake_active: self.services.inhibitors.lid_awake,
             control_center_open: self.control_center.is_open(),
@@ -281,9 +284,8 @@ impl DaemonState {
         Ok(())
     }
 
-    fn active_monitor(&self) -> Option<gdk::Monitor> {
-        let focused_output = self
-            .compositor
+    fn focused_output(&self) -> Option<&str> {
+        self.compositor
             .workspaces()
             .iter()
             .find(|ws| ws.focused)
@@ -294,9 +296,11 @@ impl DaemonState {
                     .iter()
                     .find(|output| output.focused)
                     .map(|output| output.name.as_str())
-            });
+            })
+    }
 
-        if let Some(output_name) = focused_output
+    fn active_monitor(&self) -> Option<gdk::Monitor> {
+        if let Some(output_name) = self.focused_output()
             && let Some((monitor, _)) = self
                 .bars
                 .iter()
@@ -473,11 +477,24 @@ impl DaemonState {
         let allowed = self.dock_menu.previews.allowed();
         let overview = self.compositor.overview();
         self.overview.sync(overview, allowed);
+        self.control_center.sync_overview(overview.open, allowed);
         for (_, bar) in &self.bars {
             bar.sync_overview(overview.open, allowed);
         }
         self.notification_client.set_presenting(presenting);
-        let monitor = self.active_monitor().filter(|_| !presenting);
+        // An unresolved connector is not permission to show a private title
+        // on the first display. Reconcile again when GDK supplies its name.
+        let monitor = self
+            .focused_output()
+            .filter(|_| !presenting)
+            .and_then(|output| {
+                let mut matches = self
+                    .bars
+                    .iter()
+                    .filter(|(_, bar)| bar.output_name() == output);
+                let (monitor, _) = matches.next()?;
+                matches.next().is_none().then(|| monitor.clone())
+            });
         self.toasts.sync(
             monitor,
             self.config_store.config().bar.clamped_width() as i32
@@ -570,6 +587,7 @@ impl DaemonState {
             }
             self.calendar.reminders.refresh_schedule();
         }
+        let was_exporting = self.config_store.config().launcher.export_umbriel_colors;
         let prev_profile = self.config_store.config().appearance.profile;
         let prev_wallpaper_accents = self.config_store.config().launcher.wallpaper_accents;
         let prev_effective = self.active_theme.effective().clone();
@@ -606,7 +624,13 @@ impl DaemonState {
             self.active_theme_explicit = false;
         }
 
-        let mut pending_export = None;
+        let exporting = self.config_store.config().launcher.export_umbriel_colors;
+        if !exporting {
+            self.export_error = None;
+        }
+        let pending_export = (exporting
+            && (!was_exporting || theme_changed || self.export_error.is_some()))
+        .then(|| (paths.dir, self.active_theme.effective().clone()));
         let extensions_changed = self.extensions.catalog != catalog;
         self.extensions.catalog = catalog;
         if config_changed || style_changed || explicit || theme_changed || extensions_changed {
@@ -615,9 +639,6 @@ impl DaemonState {
             }
             self.apply_updated_config_and_css();
             self.config_reloads = self.config_reloads.saturating_add(1);
-            if theme_changed && self.config_store.config().launcher.export_umbriel_colors {
-                pending_export = Some((paths.dir, self.active_theme.effective().clone()));
-            }
             tracing::info!(
                 config_changed,
                 style_changed,
@@ -1053,6 +1074,7 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
         profiles: crate::profiles::Profiles::new(),
         focus_timer: None,
         config_reloads: 0,
+        export_error: None,
         ui_action_tx,
         backdrop,
         control_center,
@@ -1996,17 +2018,20 @@ fn spawn_reload(
             return;
         };
         let reload = state.borrow_mut().reload_all(index, catalog);
-        if reload.is_ok() {
-            state.borrow().checkpoint_settings();
-        }
+        let accepted = reload.is_ok();
         sync_wallpaper_rotation(&state);
         let response = match reload {
             Ok(Some((dir, theme))) => {
                 let runtime = state.borrow().runtime.clone();
-                if let Err(err) = export_umbriel(runtime, dir, theme).await {
-                    tracing::warn!(error = %err, "failed syncing umbriel-colors.toml after reload");
+                let result = export_umbriel(runtime, dir, theme).await;
+                state.borrow_mut().export_error = result.as_ref().err().cloned();
+                match result {
+                    Ok(()) => ControlResponse::Ok,
+                    Err(err) => {
+                        tracing::warn!(error = %err, "failed syncing umbriel-colors.toml after reload");
+                        ControlResponse::Err(format!("Settings loaded. {err}. Retry reload."))
+                    }
                 }
-                ControlResponse::Ok
             }
             Ok(None) => ControlResponse::Ok,
             Err(err) => {
@@ -2017,6 +2042,10 @@ fn spawn_reload(
                 ControlResponse::Err(err)
             }
         };
+        // A history checkpoint locks the same directory as the color export.
+        if accepted {
+            state.borrow().checkpoint_settings();
+        }
         if let Some(tx) = reply_tx {
             let _ = tx.send(response);
         }
@@ -2744,7 +2773,7 @@ fn sync_monitors(state: &Rc<RefCell<DaemonState>>, app: &Application, monitors: 
                 bar.set_output_name(new_name);
                 bar.update_compositor(compositor, desktop_index);
             }
-            st.sync_extensions();
+            st.sync_toasts();
         });
     }
 }

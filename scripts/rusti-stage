@@ -7,15 +7,30 @@ export LC_ALL=C
 umask 022
 root=/usr/local/lib/rusti/desktop
 [[ $EUID = 0 && $# = 2 && $1 =~ ^[0-9][a-zA-Z0-9._-]{0,62}$ && $2 = /* ]]
-install -d -m755 "$root" "$root/releases"
+[[ ! -L $root && ! -L $2 ]]
+install -d -m755 "$root"
 cd "$root"
+exec 9<.
+flock -x 9
+[[ ! -L releases ]]
+install -d -m755 releases
 [[ ! -e releases/$1 && ! -L releases/$1 ]]
 tmp=$(mktemp -d .stage-XXXXXXXX)
+cleanup() {
+    # Never follow links or touch other staged builds.
+    if [[ -d $tmp && ! -L $tmp ]]; then
+        rm -f -- "$tmp/rustid" "$tmp/rustictl" "$tmp/SHA256SUMS"
+        rmdir -- "$tmp"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 for bin in rustid rustictl; do
-    [[ -f $2/$bin && -x $2/$bin ]]
+    [[ ! -L $2/$bin && -f $2/$bin && -x $2/$bin ]]
     install -m755 "$2/$bin" "$tmp/$bin"
     cmp -- "$2/$bin" "$tmp/$bin"
 done
 (cd "$tmp" && sha256sum rustid rustictl > SHA256SUMS)
 chmod 755 "$tmp"
 mv -T "$tmp" "releases/$1"
+trap - EXIT

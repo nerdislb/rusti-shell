@@ -116,3 +116,30 @@ fn profiles_recheck_live_modes_and_position() {
     changed.screens[0].identity = "other".into();
     assert_eq!(changed.lookup(&profiles), None);
 }
+
+#[test]
+fn display_profile_waits_for_desk_and_preserves_a_busy_selection() {
+    let dir = tempfile::tempdir().expect("dir");
+    let file = std::fs::File::open(dir.path()).expect("open dir");
+    let config = json!({});
+    let layout = Layout {
+        screens: parse(&fixture(), &config).expect("pair"),
+        config,
+    };
+    let picks = [0, 0, 3];
+    file.try_lock().expect("Desk writer");
+    assert_eq!(layout.save_in(dir.path(), &picks), Err(PROFILE_BUSY));
+    assert!(load_profiles(&file).expect("empty").is_empty());
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(32));
+        file.unlock().expect("unlock");
+    });
+    layout.save_in(dir.path(), &picks).expect("retry");
+    release.join().expect("writer");
+    assert_eq!(layout.save_in(dir.path(), &[0, 0, 4]), Err(PROFILE_INVALID));
+    let file = std::fs::File::open(dir.path()).expect("dir");
+    assert_eq!(
+        layout.lookup(&load_profiles(&file).expect("profiles")),
+        Some(picks.to_vec())
+    );
+}

@@ -4,6 +4,19 @@ use std::io::{self, Write};
 use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
 use std::path::{Path, PathBuf};
 
+/// Workers only. Retry lock acquisition briefly, never the mutation itself.
+pub fn retry_busy<T>(mut acquire: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 0..10 {
+        match acquire() {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(12));
+            }
+            result => return result,
+        }
+    }
+    acquire()
+}
+
 /// Pins the checked directory even if a concurrent rename changes the original path.
 pub struct LockedTarget {
     dir: File,
@@ -35,6 +48,11 @@ impl LockedTarget {
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(lock),
             Err(err) => Err(err),
         }
+    }
+
+    /// Read relative to the locked directory even if its path has since moved.
+    pub fn directory(&self) -> &File {
+        &self.dir
     }
 
     /// Sync contents before publishing the replacement. After rename the

@@ -81,7 +81,15 @@ impl Displays {
         self.fields.set_visible(false);
         self.decisions.set_visible(false);
         self.hint.set_text("Reading displays…");
-        let task = self.runtime.spawn(backend::load());
+        let task = self.runtime.spawn(async {
+            let layout = backend::load().await?;
+            tokio::task::spawn_blocking(move || {
+                let saved = layout.recalled();
+                (layout, saved)
+            })
+            .await
+            .ok()
+        });
         let (weak, epoch) = (Rc::downgrade(self), self.epoch.get());
         glib::spawn_future_local(async move {
             let result = task.await.ok().flatten();
@@ -89,11 +97,12 @@ impl Displays {
                 return;
             };
             page.hint.set_text(message);
+            page.fields.set_sensitive(true);
             while let Some(child) = page.fields.first_child() {
                 page.fields.remove(&child);
             }
             match result {
-                Some(layout) => page.populate(layout),
+                Some((layout, saved)) => page.populate(layout, saved),
                 None => page.caption(
                     "Controls require Umbriel and one active display, or a laptop and one external display.",
                 ),
@@ -113,7 +122,7 @@ impl Displays {
         self.fields.append(&title);
     }
 
-    fn populate(self: &Rc<Self>, layout: backend::Layout) {
+    fn populate(self: &Rc<Self>, layout: backend::Layout, saved: Option<Vec<u32>>) {
         let mut selectors = Vec::new();
         for screen in &layout.screens {
             self.caption(if screen.name.starts_with("eDP-") {
@@ -180,7 +189,7 @@ impl Displays {
                 }
             });
         }
-        if let Some(saved) = layout.recalled() {
+        if let Some(saved) = saved {
             for (p, n) in selectors.iter().zip(saved) {
                 p.set_selected(n);
             }
@@ -189,13 +198,27 @@ impl Displays {
         let save = action("Save selection for these displays");
         let choices = selectors.clone();
         let original = layout.clone();
-        let hint = self.hint.clone();
+        let weak = Rc::downgrade(self);
         save.connect_clicked(move |_| {
+            let Some(page) = weak.upgrade() else { return };
             let picks: Vec<_> = choices.iter().map(|p| p.selected()).collect();
-            hint.set_text(if original.remember(&picks).is_some() {
-                "Profile saved. Reconnect and open Displays to recall it."
-            } else {
-                "Choose a position or check profile storage."
+            let epoch = page.epoch.get();
+            let original = original.clone();
+            page.fields.set_sensitive(false);
+            page.hint.set_text("Saving display profile…");
+            let task = page
+                .runtime
+                .spawn_blocking(move || original.remember(&picks));
+            let weak = weak.clone();
+            glib::spawn_future_local(async move {
+                let result = task.await.unwrap_or(Err("Display profile worker failed."));
+                if let Some(page) = weak.upgrade().filter(|p| p.epoch.get() == epoch) {
+                    page.fields.set_sensitive(true);
+                    page.hint.set_text(match result {
+                        Ok(()) => "Profile saved. Reconnect and open Displays to recall it.",
+                        Err(reason) => reason,
+                    });
+                }
             });
         });
         self.fields.append(&save);

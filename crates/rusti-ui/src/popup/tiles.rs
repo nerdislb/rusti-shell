@@ -61,6 +61,7 @@ pub(super) struct Tiles {
     items: HashMap<Control, gtk4::Widget>,
     mic: (Button, Label),
     sound: (Button, Label),
+    overview: (Button, Label),
     tx: async_channel::Sender<UiAction>,
 }
 impl Tiles {
@@ -90,7 +91,7 @@ impl Tiles {
             "Unavailable",
             UiAction::Service(ServiceCommand::ToggleMute),
         );
-        add(
+        let overview = add(
             Overview,
             "view-grid-symbolic",
             "Windows",
@@ -133,7 +134,27 @@ impl Tiles {
             items,
             mic,
             sound,
+            overview,
             tx: tx.clone(),
+        }
+    }
+
+    pub fn sync_overview(&self, open: bool, allowed: bool) {
+        let (button, subtitle) = &self.overview;
+        let (detail, hint) = if open {
+            ("Close", "Close workspace overview")
+        } else if allowed {
+            ("Windows", "Open workspace overview")
+        } else {
+            (
+                "Previews off",
+                "Workspace overview unavailable while previews are off",
+            )
+        };
+        sync_toggle(button, subtitle, open, None, Some(detail));
+        button.set_sensitive(open || allowed);
+        if button.tooltip_text().as_deref() != Some(hint) {
+            button.set_tooltip_text(Some(hint));
         }
     }
 

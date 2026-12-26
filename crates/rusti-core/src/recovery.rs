@@ -188,16 +188,7 @@ fn lock(path: &Path, private: bool) -> Result<LockedTarget> {
     }
     // The CLI can open history just as the shell finishes a checkpoint.
     // These calls run on workers. Wait briefly for a cooperating writer only.
-    for _ in 0..10 {
-        match LockedTarget::acquire(path) {
-            Ok(guard) => return Ok(guard),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                std::thread::sleep(std::time::Duration::from_millis(12))
-            }
-            Err(_) => return Err(STORAGE),
-        }
-    }
-    Err(STORAGE)
+    crate::storage::retry_busy(|| LockedTarget::acquire(path)).map_err(|_| STORAGE)
 }
 
 #[derive(Serialize, Deserialize, Default)]

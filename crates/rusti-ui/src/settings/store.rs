@@ -12,6 +12,7 @@ const WRITE: &str = "Could not save config.toml.";
 type Result<T> = std::result::Result<T, &'static str>;
 
 const READ: &str = "Use a regular, writable config.toml in your Rusti folder.";
+pub(super) const BUSY: &str = "Settings busy. Your draft is still here. Try Apply again.";
 const STALE: &str = "File changed. Reload discards this draft.";
 const LIMIT: u64 = 1024 * 1024;
 
@@ -81,7 +82,7 @@ impl Snapshot {
             config,
         })
     }
-    pub(super) fn save(self, changes: Vec<Change>) -> Result<()> {
+    pub(super) fn save(&self, changes: Vec<Change>) -> Result<()> {
         if changes.is_empty() {
             return Ok(());
         }
@@ -156,7 +157,14 @@ impl Snapshot {
         }
         // Serialize Rusti writers across popups. Pin the directory even if the
         // user's editor or dotfiles manager replaces the original path.
-        self.dir.try_lock().map_err(|_| STALE)?;
+        rusti_core::storage::retry_busy(|| self.dir.try_lock().map_err(std::io::Error::from))
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::WouldBlock {
+                    BUSY
+                } else {
+                    WRITE
+                }
+            })?;
         let result = self.replace(&updated, extensions_edited);
         // A fork can keep this open file description alive beyond our drop.
         let _ = self.dir.unlock();
@@ -220,6 +228,21 @@ mod tests {
         assert!(after.desktop_widgets["widget:cpu"]);
         assert!(after.bar_extensions["sample"]);
         assert_eq!(after.bar.width, 38);
+    }
+
+    #[test]
+    fn busy_is_retryable_and_the_same_snapshot_still_detects_real_edits() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let file = dir.path().join("config.toml");
+        fs::write(&file, "# initial").expect("seed");
+        let snap = Snapshot::open(dir.path().into()).expect("snapshot");
+        let lock = File::open(dir.path()).expect("dir");
+        lock.try_lock().expect("lock");
+        assert_eq!(snap.save(vec![width(38)]), Err(BUSY));
+        assert_eq!(fs::read_to_string(&file).expect("unchanged"), "# initial");
+        lock.unlock().expect("release");
+        snap.save(vec![width(38)]).expect("retry");
+        assert_eq!(snap.save(vec![width(40)]), Err(STALE));
     }
 
     #[test]

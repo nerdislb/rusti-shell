@@ -50,7 +50,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libgtk-4-dev libgtk4-layer-shell-dev gir1.2-gtk-4.0 python3-gi \
-            dbus-daemon desktop-file-utils jq util-linux systemd
+            dbus-daemon desktop-file-utils jq util-linux systemd strace
       - name: Offline AI widget tests
         run: /usr/bin/python3 -I scripts/check-ai-usage.py
       - name: Offline install and rollback checks
@@ -61,6 +61,10 @@ jobs:
           /usr/bin/python3 -I scripts/check-recovery.py
           /usr/bin/python3 -I scripts/check-local-versions.py
           /usr/bin/python3 -I scripts/check-updates.py
+      - name: Interrupted recovery and full disk (isolated release CLI)
+        run: |
+          cargo build --release --locked --bin rustictl
+          /usr/bin/python3 -I scripts/check-recovery-writes.py
       - name: Session fixtures (no compositor)
         run: /usr/bin/python3 -I scripts/check-m4-session.py --fixtures-only
       - name: OSD rapid-input fixtures (no compositor)

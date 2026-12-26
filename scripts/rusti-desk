@@ -37,6 +37,7 @@ PROJECTS = "desk-projects.json"
 TASKS = "desk-tasks.json"
 INBOX = "reminder-inbox.json"
 SCHEDULE = "reminders.json"
+SNOOZES = "desk-snoozes.json"
 OPTIONS = "desk-options.json"
 MODES = ("Agents", "Projects", "Clipboard", "Notes", "Files", "Windows", "Calc", "Wallpaper")
 ACTIONS = {m: ["toggle", "launcher", "--mode", m.lower()] for m in MODES}
@@ -100,6 +101,12 @@ def atomic(path, data, before=None):
             if before is not None:
                 require(read(path, 1024*1024, False) == before, "File changed. Reopen this page.")
             os.replace(f.name, path)
+            if path.name in (SNOOZES, SCHEDULE, INBOX):
+                fd = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
         finally:
             Path(f.name).unlink(missing_ok=True)
 
@@ -145,15 +152,43 @@ def resolve_reminder(item, minutes, now=None):
     with locked():
         inbox = load(INBOX)
         require(item in inbox, "Reminder already handled.")
+        # Persist only a digest and a minute, never a copy of the reminder text.
+        # A retry after a failed inbox write must use the original target even
+        # if the clock has advanced, or Rusti has already delivered that target.
+        pending = load(SNOOZES, {})
+        key = fingerprint(item)
+        target = None
         if minutes:
             rows = load(SCHEDULE)
-            when = (int(time.time() if now is None else now) // 60 + minutes + 1) * 60
-            require(len(rows) < 64, "Schedule is full. Nothing changed.")
-            if [when, item[1]] not in rows:
-                rows.append([when, item[1]])
-                save(SCHEDULE, sorted(rows))
+            if key in pending:
+                when = pending[key]
+                require(type(when) is int and 0 < when <= 253402300799 and when % 60 == 0
+                        and when != item[0], "Check the pending reminder time.")
+            else:
+                require(len(rows) < 64, "Schedule is full. Nothing changed.")
+                when = (int(time.time() if now is None else now) // 60 + minutes + 1) * 60
+                # The scheduler identifies reminders by minute AND title.
+                live = {fingerprint(row):row[1] for row in inbox}
+                pending = {k:v for k,v in pending.items() if k in live}
+                reserved = [v for k,v in pending.items() if live[k] == item[1]]
+                while [when, item[1]] in rows + inbox or when in reserved:
+                    when += 60
+                pending[key] = when
+                save(SNOOZES, pending)
+            target = [when, item[1]]
+            if target not in rows and target not in inbox:
+                require(len(rows) < 64, "Schedule is full. Try again after freeing a slot.")
+                save(SCHEDULE, sorted(rows + [target]))
         inbox.remove(item)
         save(INBOX, inbox)
+        # Committed. A cleanup failure is harmless, stale receipts are pruned above.
+        if key in pending:
+            del pending[key]
+            try:
+                save(SNOOZES, pending)
+            except OSError:
+                pass
+        return target
 
 
 def agenda_today(data, day):
@@ -462,6 +497,14 @@ def select_agent(program, window, sid, revision, terminal=None):
     focus_herdr(program, window, terminal[0] if terminal else sid, not terminal, verify=validate)
 
 
+def forget_project(shown):
+    def forget(rows):
+        if [row for row in rows if row[0] == shown[0]] != [shown]:
+            raise Stale("Project changed or ambiguous. Refresh Projects before removing it.")
+        rows.remove(shown)
+    update(PROJECTS, forget)
+
+
 def add_project(name, folder, apps):
     path = Path(folder).expanduser()
     require(re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", name), "Use letters, numbers, - or _ for the workspace.")
@@ -523,8 +566,10 @@ def verify_project(ws, project):
         raise Stale("This project changed. Refresh Spaces.")
 
 
-def open_project(ws, project):
+def open_project(ws, project, before_request=None):
     verify_project(ws, project)
+    if before_request:
+        before_request()
     try:
         run(["rustictl", "open-space", "--expect", project[3], "--", ws], timeout=6)
     except sp.CalledProcessError as e:
@@ -638,7 +683,10 @@ def desktop_state():
                 ids.add(wid)
                 revision = fingerprint(win.get("pid"), win.get("app_id"), win.get("title"))
                 rows.append((wid, "".join(c for c in app if c.isprintable())[:80], revision))
-        require(space["name"] not in result, "Ambiguous workspace name.")
+        if space["name"] in result:
+            # An empty tuple marks this name only. Never substitute one of its IDs.
+            result[space["name"]] = ()
+            continue
         result[space["name"]] = (space["id"], space.get("focused",False), rows)
     return result
 
@@ -915,7 +963,7 @@ def session_history():
             name, index, output = space["name"], space["index"], space["output"]
             session_check(type(index) is int and isinstance(name, str) and isinstance(output, str)
                           and ((name and name.isprintable() and len(name.encode()) <= 64
-                                and not name.startswith("-") and index == 0 and not output)
+                                and (not name.startswith("-") or space["project"]) and index == 0 and not output)
                                or (not name and 1 <= index <= 64 and SAFE_ID.fullmatch(output))))
             identity = (name, index, output)
             session_check(identity not in targets)
@@ -1013,11 +1061,18 @@ def capture_session():
     live = workspace_snapshot()
     index = session_apps()
     saved, skipped = [], 0
+    ambiguous = {w["name"] for w in live if w["named"] and
+                 sum(other["named"] and other["name"] == w["name"] for other in live) > 1}
+    notice = (" Skipped duplicate workspaces: " + ", ".join(sorted(ambiguous)) + ".") if ambiguous else ""
     for ws in live:
         name = ws["name"] if ws["named"] else ""
         if not name and not ws["windows"]:
             continue
-        if name in conflicts or (ws["named"] and (not name or name.startswith("-")
+        if name in ambiguous:
+            continue
+        # A project goes through rustictl open-space -- NAME with a checked revision.
+        # A bare workspace is passed directly to Umbriel and cannot start with a dash.
+        if name in conflicts or (ws["named"] and (not name or (name.startswith("-") and name not in catalog)
                 or not name.isprintable() or len(name.encode()) > 64)):
             skipped += 1
             continue
@@ -1043,7 +1098,7 @@ def capture_session():
                 continue
         saved.append(row)
     if not saved:
-        raise Stale("No eligible projects, named workspaces or installed apps to save.")
+        raise Stale("No eligible projects, named workspaces or installed apps to save." + notice)
     if len(saved) > 64 or any(len(w["apps"]) > 32 for w in saved):
         raise Stale("Too many workspaces or applications. Nothing saved.")
     stamp = time.time_ns() // 1000000
@@ -1059,7 +1114,7 @@ def capture_session():
                 raise Stale("Session storage full. Forget an older session and try again.")
             save(SESSIONS, rows)
             message = f"Saved {count_label(len(saved), 'workspace')}."
-    return message + (f" Skipped {count_label(skipped, 'unsupported item')}." if skipped else "")
+    return message + notice + (f" Skipped {count_label(skipped, 'unsupported item')}." if skipped else "")
 
 
 def forget_session(row):
@@ -1086,6 +1141,20 @@ def session_project(space, projects):
     return current
 
 
+def session_running(key, live, index):
+    uncertain = False
+    for workspace in live:
+        for app in workspace["windows"]:
+            matches = index.get(app.lower(), ())
+            if key in matches:
+                if len(matches) == 1:
+                    return True
+                uncertain = True
+    if uncertain:
+        raise Stale(f"Ambiguous app for {key}. Check the running windows and refresh.")
+    return False
+
+
 def session_plan(space, projects, live, index):
     project = session_project(space, projects)
     target = session_target(space, live)
@@ -1101,7 +1170,7 @@ def session_plan(space, projects, live, index):
         value = resolve_session_app(index, app)
         if not value or value[0] != [app, key, digest]:
             raise Stale(f"{key} changed or is unavailable. Check the app and save a new session.")
-        active = any(key in index.get(a.lower(), ()) for w in live for a in w["windows"])
+        active = session_running(key, live, index)
         (present if active else missing).append(key)
     detail = ["Create workspace"] if create else []
     if missing:
@@ -1122,14 +1191,16 @@ def inspect_session(row):
     return plans
 
 
-def resume_space(row, space, plan):
+def resume_space(row, space, plan, before_request=None):
     session_check(isinstance(plan, tuple) and row in session_history() and space in row["spaces"])
     live, projects, index = workspace_snapshot(), space_catalog(), session_apps()
     session_check(plan == session_plan(space, projects, live, index))
     if project := session_project(space, projects):
-        return open_project(space["name"], project)
+        return open_project(space["name"], project, before_request)
     args = ([space["name"], "--create"] if space["name"] else
             ["--index", str(space["index"]), "--output", space["output"]])
+    if before_request:
+        before_request()
     run(["umbriel", "msg", "workspace-switch", *args], 3)
     started = 0
     expected = plan[0]
@@ -1146,7 +1217,7 @@ def resume_space(row, space, plan):
             live = workspace_snapshot()
             current = session_target(space, live)
             session_check(current and current["focused"] and current["id"] == expected)
-            if any(key in index.get(a.lower(), ()) for w in live for a in w["windows"]):
+            if session_running(key, live, index):
                 continue
             session_check(value[1].launch([], None))
             started += 1
@@ -1363,7 +1434,7 @@ class Desk(Gtk.Application):
         try:
             fn()
         except (ValueError,OSError,TypeError,KeyError,IndexError,AttributeError,sp.SubprocessError) as e:
-            self.note.set_label(str(e) if type(e) is ValueError else "Unavailable. Check your settings and try again.")
+            self.note.set_label(str(e) if type(e) in (ValueError, Stale) else "Unavailable. Check your settings and try again.")
 
     def task(self,worker,accept,on_error=None):
         token=self.generation
@@ -1442,12 +1513,12 @@ class Desk(Gtk.Application):
         self.guard(lambda: Gio.AppInfo.launch_default_for_uri("http://127.0.0.1:9317/",None))
 
     def resolve(self,item,minutes):
-        resolve_reminder(item,minutes)
+        target = resolve_reminder(item,minutes)
         self.go("Today")
         if minutes:
             try:
                 run(["rustictl","reload"])
-                self.note.set_label("Snoozed for 10 minutes, rounded up to the next minute.")
+                self.note.set_label("Snoozed until " + dt.datetime.fromtimestamp(target[0]).strftime("%d %b  %H:%M"))
             except (OSError,sp.SubprocessError):
                 self.note.set_label("Saved. Reload Rusti before the reminder is due.")
 
@@ -1664,7 +1735,7 @@ class Desk(Gtk.Application):
             return
         if self.space_key is None and len(catalog)>1:
             def select(desktop):
-                self.space_key = next((w for w in catalog if (desktop or {}).get(w, (None,False))[1]), next(iter(catalog)))
+                self.space_key = next((w for w in catalog if ((desktop or {}).get(w) or (None,False))[1]), next(iter(catalog)))
                 self.go("Spaces")
             self.add(label("Finding your workspace…", "desk-note"))
             self.task(current_desktop, select)
@@ -1769,7 +1840,7 @@ class Desk(Gtk.Application):
                 self.go("Spaces")
                 self.note.set_label("Agent preference saved.")
             apply = self.action("Apply", assign)
-            def describe(*_):
+            def update_choice(*_):
                 nonlocal pending_link
                 target = choices[drop.get_selected()]
                 pending_link = target
@@ -1781,8 +1852,8 @@ class Desk(Gtk.Application):
                 hint.set_label(detail)
                 hint.set_visible(bool(detail and target != link))
             hint = label("", "desk-note")
-            drop.connect("notify::selected", describe)
-            describe()
+            drop.connect("notify::selected", update_choice)
+            update_choice()
             agents.append(append(box(True),drop,apply))
             agents.append(hint)
 
@@ -1802,7 +1873,9 @@ class Desk(Gtk.Application):
                 rows = active[2] if active else []
                 launch.set_label("Resume" if rows else "Open space")
                 windows.append(label("Windows", "desk-section"))
-                if not rows:
+                if active == ():
+                    windows.append(label("Duplicate workspace name. Rename one workspace to continue.", "desk-note"))
+                elif not rows:
                     windows.append(label("No open project windows." if desktop is not None else "Window list unavailable.", "desk-note"))
                 for i, win in enumerate(rows):
                     title = win[1] or "Window"
@@ -1830,10 +1903,10 @@ class Desk(Gtk.Application):
     def projects(self):
         self.add(label("Save a named workspace and its apps. Enter opens the workspace. Ctrl+1, Ctrl+2 and so on reopen just one app in the listed order.","desk-note"))
         self.add(self.action("Open project launcher",lambda:self.launch("Projects"),"suggested-action"))
-        for name,path,apps in load(PROJECTS):
+        for project in load(PROJECTS):
+            name, path, apps = project
             self.row(name+"   ·   "+", ".join(apps)+"\n"+path,
-                     self.action("Forget",lambda n=name:self.change(lambda:update(PROJECTS,
-                         lambda r:r.__setitem__(slice(None),[v for v in r if v[0]!=n])))))
+                     self.action("Forget",lambda p=project:self.change(lambda:forget_project(p))))
         self.section("New workspace")
         title=entry("Name, e.g. Rusti",48)
         folder=entry("Project folder",4096)
@@ -2335,15 +2408,16 @@ class Desk(Gtk.Application):
             self.note.set_label("Workspace already requested. Give the apps a moment.")
             return
 
-        def start():
+        # Preflight reads can fail or time out. Start the guard only when
+        # an actual request is imminent, then keep it even on a lost reply.
+        def reserve():
             if self.resuming.get(key, 0) > time.monotonic():
                 raise Stale("Workspace already requested. Give the apps a moment.")
             self.resuming[key] = time.monotonic() + 10
-            return resume_space(row, space, plan)
 
         self.confirm_recovery("Resume " + session_title(space) + "?",
                               plan[1] + "\n\nOpen apps stay in place. Apps may restore their own documents.",
-                              "Resume", start)
+                              "Resume", lambda: resume_space(row, space, plan, reserve))
 
     def versions(self):
         self.add(label("Only Rusti and its command line tools change. Your apps, settings and operating system stay as they are.", "desk-note"))

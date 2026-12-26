@@ -10,7 +10,7 @@ use std::{
 };
 
 use gtk4::glib;
-use rusti_umbriel::{UmbrielAction, UmbrielClient, Window, Workspace};
+use rusti_umbriel::{UmbrielAction, UmbrielClient, UmbrielError, Window, Workspace};
 
 use super::{
     backend::Result,
@@ -301,21 +301,30 @@ async fn launch(
     }
     // If IPC times out after the compositor accepted a spawn, a retry
     // must not duplicate it while its window is still mapping.
-    if !workspace.is_empty() && plan.iter().any(|(_, action)| action.is_some()) {
+    let guard = !workspace.is_empty() && plan.iter().any(|(_, action)| action.is_some());
+    let was_opening = guard && recent().contains(&workspace, Instant::now());
+    if guard {
         recent().insert(workspace.clone(), Instant::now());
     }
     let mut failed = Vec::new();
+    let mut uncertain = false;
     for (name, action) in plan {
-        let started = match action {
-            Some(action) => client.send_action(action).await.is_ok(),
-            None => false,
-        };
-        if !started {
-            failed.push(name);
+        if let Some(action) = action {
+            match client.send_action(action).await {
+                Ok(()) => continue,
+                Err(UmbrielError::Remote(_)) => (),
+                Err(_) => uncertain = true,
+            }
         }
+        failed.push(name);
     }
-    if failed.len() < total && !workspace.is_empty() {
-        recent().insert(workspace, Instant::now());
+    if guard {
+        if failed.len() < total || uncertain {
+            recent().insert(workspace, Instant::now());
+        } else if !was_opening {
+            // A rejected individual restore must not clear an older launch.
+            recent().0.retain(|(name, _)| name != &workspace);
+        }
     }
     Ok(report(total, &failed))
 }
@@ -370,6 +379,93 @@ fn report(total: usize, failed: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn explicit_spawn_rejection_allows_immediate_retry() {
+        use serde_json::{Value, json};
+        use std::{
+            io::{BufRead, BufReader, Write},
+            os::unix::net::UnixListener,
+        };
+        let temp = tempfile::tempdir().expect("test IPC");
+        let socket = temp.path().join("mock");
+        let listener = UnixListener::bind(&socket).expect("test IPC");
+        let probe = std::thread::spawn(move || {
+            let mut events = vec![];
+            let mut spawns = 0;
+            while let Ok((mut pipe, _)) = listener.accept() {
+                let mut line = String::new();
+                BufReader::new(&pipe)
+                    .read_line(&mut line)
+                    .expect("test IPC");
+                if line.is_empty() {
+                    break;
+                }
+                let req: Value = serde_json::from_str(&line).expect("test IPC");
+                let kind = req["action"]
+                    .as_str()
+                    .or_else(|| req["cmd"].as_str())
+                    .expect("test IPC");
+                events.push(kind.to_owned());
+                let response = match kind {
+                    "workspaces" => {
+                        json!({"ok":[{"id":"test","name":"RetryRejected","named":true,"window_count":0}]})
+                    }
+                    "workspace-switch" => json!({"ok":true}),
+                    "spawn" => {
+                        spawns += 1;
+                        match spawns {
+                            1 | 5 => json!({"err":"Rejected for test"}),
+                            3 => continue, // Connection lost after the request.
+                            _ => json!({"ok":true}),
+                        }
+                    }
+                    _ => panic!("Unexpected test action: {kind}"),
+                };
+                writeln!(pipe, "{response}").expect("test IPC");
+            }
+            events
+        });
+        let client = UmbrielClient::new(socket.clone());
+        let attempt = |workspace: &str, count| {
+            launch(
+                PathBuf::new(),
+                vec![vec!["/bin/true".into()]; count],
+                workspace.to_owned(),
+                Some(client.clone()),
+                false,
+                None,
+            )
+        };
+        let initial = attempt("RetryRejected", 1).await.expect("test IPC");
+        assert!(
+            initial
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Started 0 of 1"))
+        );
+        assert!(!recent().contains("RetryRejected", Instant::now()));
+        let retry = attempt("RetryRejected", 1).await.expect("test IPC");
+        assert_eq!(retry, None);
+        for (name, count, message) in [
+            ("RetryRejected", 1, None),
+            ("LostReply", 1, Some("Started 0 of 1")),
+            ("Partial", 2, Some("Started 1 of 2")),
+        ] {
+            if let Some(prefix) = message {
+                let result = attempt(name, count).await.expect("test IPC");
+                assert!(result.as_deref().is_some_and(|s| s.starts_with(prefix)));
+            }
+            assert!(recent().contains(name, Instant::now()));
+            assert_eq!(attempt(name, count).await.expect("test IPC"), None);
+        }
+        drop(std::os::unix::net::UnixStream::connect(&socket).expect("test IPC"));
+        let events = probe.join().expect("test IPC");
+        assert_eq!(events.iter().filter(|s| *s == "spawn").count(), 5);
+        assert_eq!(
+            events.iter().filter(|s| *s == "workspace-switch").count(),
+            7
+        );
+    }
 
     #[test]
     fn only_a_named_workspace_with_windows_is_occupied() {

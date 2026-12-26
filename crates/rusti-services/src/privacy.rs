@@ -18,6 +18,7 @@ pub struct PrivacyState {
     pub known: bool,
     pub microphone: bool,
     pub camera: bool,
+    /// Last confirmed sharing status. A lost graph is not proof of capture ending.
     pub screen: bool,
 }
 
@@ -151,7 +152,10 @@ async fn consume(mut reader: impl AsyncBufRead + Unpin, tx: &Sender<ServiceEvent
     }
     if last != PrivacyState::default() {
         let _ = tx
-            .send(ServiceEvent::Privacy(PrivacyState::default()))
+            .send(ServiceEvent::Privacy(PrivacyState {
+                screen: last.screen,
+                ..PrivacyState::default()
+            }))
             .await;
     }
 }
@@ -324,6 +328,28 @@ mod tests {
                 .is_none()
         );
         assert_eq!(bytes.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn sharing_survives_eof_or_broken_input_until_a_complete_graph() {
+        let graph = serde_json::to_string_pretty(&json!([
+            node(1, "Video/Source", "", "Screen", "running"),
+            link(2, 1, "active")
+        ]))
+        .expect("serialize active share");
+        for tail in ["", "[broken\n]\n"] {
+            let (tx, rx) = async_channel::unbounded();
+            consume(format!("{graph}\n{tail}").as_bytes(), &tx).await;
+            assert!(matches!(rx.try_recv(),Ok(ServiceEvent::Privacy(p)) if p.known && p.screen));
+            assert!(matches!(rx.try_recv(),Ok(ServiceEvent::Privacy(p)) if !p.known && p.screen));
+            consume(b"[bad\n]\n".as_slice(), &tx).await;
+            assert!(rx.is_empty());
+            consume(b"[]\n".as_slice(), &tx).await;
+            assert!(matches!(rx.try_recv(),Ok(ServiceEvent::Privacy(p)) if p == quiet()));
+            assert!(
+                matches!(rx.try_recv(),Ok(ServiceEvent::Privacy(p)) if p == PrivacyState::default())
+            );
+        }
     }
 
     #[tokio::test]

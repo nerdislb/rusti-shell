@@ -375,7 +375,7 @@ static WRITING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 async fn apply(
     runtime: Handle,
     tx: Sender<UiAction>,
-    snapshot: Snapshot,
+    snapshot: std::sync::Arc<Snapshot>,
     changes: Vec<Change>,
 ) -> Result<(), &'static str> {
     runtime
@@ -447,7 +447,7 @@ fn load(
             Page::Panel => panel::populate(&form, &snap.config, &draft, &snap.catalog),
         }
         status.set_text(message);
-        let snapshot = RefCell::new(Some(snap));
+        let snapshot = Rc::new(RefCell::new(Some(std::sync::Arc::new(snap))));
         save.connect_clicked(move |button| {
             let Some(snap) = snapshot.take() else {
                 if let (Some(b), Some(f)) = (body.upgrade(), footer.upgrade()) {
@@ -473,7 +473,8 @@ fn load(
             status.set_text("Saving…");
             let changes = draft
                 .edits
-                .take()
+                .borrow()
+                .clone()
                 .into_iter()
                 .map(|((s, k), v)| Change(s, k, v))
                 .collect();
@@ -485,8 +486,10 @@ fn load(
                 footer.clone(),
             );
             let page = page.clone();
+            let snapshot = snapshot.clone();
+            let form = form.clone();
             glib::spawn_future_local(async move {
-                let result = apply(runtime.clone(), tx.clone(), snap, changes).await;
+                let result = apply(runtime.clone(), tx.clone(), snap.clone(), changes).await;
                 drop(guard);
                 if status.parent().is_none() {
                     return;
@@ -501,6 +504,12 @@ fn load(
                         status.set_text(err);
                         status.add_css_class("cc-conflict");
                         if let Some(retry) = retry.upgrade() {
+                            if err == store::BUSY {
+                                snapshot.replace(Some(snap));
+                                form.set_sensitive(true);
+                                retry.set_sensitive(true);
+                                return;
+                            }
                             retry.remove_css_class("cc-apply");
                             retry.add_css_class("cc-reload-draft");
                             retry.set_label("Reload");

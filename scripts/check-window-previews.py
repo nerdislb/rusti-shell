@@ -594,8 +594,16 @@ def check(work, run, start, ctl, mapped, pointer, daemon, until, require, env, c
         time.sleep(.35)
         move(x, y)
         until(lambda: displayed(blue), "resume after " + flag)
+    sharing(True)
     with (work / "test-pipewire.json").open("a") as out:
         print("[broken\n]", file=out)
+    time.sleep(.25)
+    run("notify-send", "-t", "1000", "Private while the sharing source is unavailable")
+    time.sleep(.25)
+    status = json.loads(ctl("status", "--json"))
+    require(status["desktop"]["calendar_private"] and status["dnd_active"]
+            and not status["notification_toasts"] and not mapped("rusti-notification"),
+            "sharing protection lost before a valid graph")
     idle()
     move(900, 100)
     time.sleep(.2)

@@ -388,44 +388,53 @@ impl Layout {
         Some(picks)
     }
     pub(super) fn recalled(&self) -> Option<Vec<u32>> {
-        self.lookup(&load_profiles()?)
-    }
-    pub(super) fn remember(&self, picks: &[u32]) -> Option<()> {
-        use std::io::Write;
         let dir = crate::launcher::folders::state_dir();
-        if !crate::launcher::folders::check_directory(&dir, true) {
+        if !crate::launcher::folders::check_directory(&dir, false) {
             return None;
         }
-        let lock = std::fs::File::open(&dir).ok()?;
-        lock.try_lock().ok()?;
-        let mut map = load_profiles()?;
+        self.lookup(&load_profiles(&std::fs::File::open(dir).ok()?)?)
+    }
+    pub(super) fn remember(&self, picks: &[u32]) -> Result<(), &'static str> {
+        let dir = crate::launcher::folders::state_dir();
+        if !crate::launcher::folders::check_directory(&dir, true) {
+            return Err(PROFILE_STORAGE);
+        }
+        self.save_in(&dir, picks)
+    }
+    fn save_in(&self, dir: &std::path::Path, picks: &[u32]) -> Result<(), &'static str> {
+        use rusti_core::storage::{LockedTarget, retry_busy};
+        let path = dir.join("desk-displays.json");
+        let lock = retry_busy(|| LockedTarget::acquire(&path)).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::WouldBlock {
+                PROFILE_BUSY
+            } else {
+                PROFILE_STORAGE
+            }
+        })?;
+        let mut map = load_profiles(lock.directory()).ok_or(PROFILE_STORAGE)?;
         if map.len() >= 32 && !map.contains_key(&self.identity()) {
-            return None;
+            return Err("Display profile limit reached.");
         }
         let mut modes = Vec::new();
         for (s, &i) in self.screens.iter().zip(picks) {
-            modes.push(s.modes.get(i as usize)?.clone());
+            modes.push(s.modes.get(i as usize).ok_or(PROFILE_INVALID)?.clone());
         }
         map.insert(self.identity(), (modes, picks.get(2).map(|&n| n as usize)));
-        self.lookup(&map)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(&dir).ok()?;
-        let bytes = serde_json::to_vec(&map).ok()?;
-        if bytes.len() > 65536 {
-            return None;
+        if self.lookup(&map).as_deref() != Some(picks) {
+            return Err(PROFILE_INVALID);
         }
-        tmp.write_all(&bytes).ok()?;
-        tmp.as_file().sync_all().ok()?;
-        tmp.persist(dir.join("desk-displays.json")).ok()?;
-        Some(())
+        let bytes = serde_json::to_vec(&map).map_err(|_| PROFILE_STORAGE)?;
+        if bytes.len() > 65536 {
+            return Err(PROFILE_STORAGE);
+        }
+        lock.replace(&bytes).map_err(|_| PROFILE_STORAGE)
     }
 }
-fn load_profiles() -> Option<Layouts> {
-    let dir = crate::launcher::folders::state_dir();
-    if !crate::launcher::folders::check_directory(&dir, false) {
-        return None;
-    }
-    let dir = std::fs::File::open(dir).ok()?;
-    match crate::reminders::store::private_bytes(&dir, "desk-displays.json", 65536).ok()? {
+const PROFILE_BUSY: &str = "Profile storage busy. Your selection is kept. Try saving again.";
+const PROFILE_STORAGE: &str = "Could not save. Check display profile storage.";
+const PROFILE_INVALID: &str = "Choose a valid display mode and position.";
+fn load_profiles(dir: &std::fs::File) -> Option<Layouts> {
+    match crate::reminders::store::private_bytes(dir, "desk-displays.json", 65536).ok()? {
         None => Some(Layouts::new()),
         Some(data) => serde_json::from_slice(&data).ok(),
     }

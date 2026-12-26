@@ -4,6 +4,12 @@ See the [roadmap](ROADMAP.md) for planned work. Entries below describe changes a
 
 ## Unreleased
 
+- Keep private banners and calendar titles hidden if screen sharing was detected and its status source fails. Wait for the focused output before showing a banner.
+- Fix Spaces with linked agents. Protect changed project definitions and keep unrelated workspaces usable when names collide.
+- Reuse the original snooze time after a failed write. Check ambiguous running apps on resume and allow immediate retries after a rejected launch.
+- Preserve settings drafts and display selections during lock contention. Retry a failed Umbriel color export on reload.
+- Explain unavailable window previews in Control Center and clear session confirmations on Back. Serialize release staging and test interrupted recovery in CI.
+
 - Add local history for 16 settings in Desk → Recovery. Compare saved values, restore one setting and keep an undo copy.
 - Protect up to 30 manual settings backups from rotation and allow deliberate deletion of one entry or the full history. Require a synced undo copy before restoring a setting.
 - Save sessions on request and review each workspace before reopening a verified project or missing installed apps. Check for moved folders and unavailable apps again at confirmation and ignore repeated clicks.

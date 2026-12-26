@@ -100,7 +100,7 @@ workspace_background = "{surface}"
     );
     let dest = dir.join("umbriel-colors.toml");
     let failure = |err: std::io::Error| format!("could not export {}: {err}", dest.display());
-    crate::storage::LockedTarget::acquire(&dest)
+    crate::storage::retry_busy(|| crate::storage::LockedTarget::acquire(&dest))
         .and_then(|lock| lock.replace(colors.as_bytes()))
         .map_err(failure)
 }

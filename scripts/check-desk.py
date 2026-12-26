@@ -1,6 +1,8 @@
 #!/usr/bin/python3 -I
 """Exercise the desk on synthetic data only. --gtk requires a private test display."""
 import sys
+from unittest.mock import patch
+from types import SimpleNamespace
 import os
 import runpy
 import tempfile
@@ -37,7 +39,17 @@ with tempfile.TemporaryDirectory() as tmp:
     add("Demo",tmp,["Editor","Files"])
     rejected(lambda:add("Demo",tmp,["Editor"]))
     rejected(lambda:add("Shell",tmp,["bash"]))
-    assert len(load(env['PROJECTS']))==1
+    projects = env["PROJECTS"]
+    shown, = load(projects)
+    forget = env["forget_project"]
+    for changed in ([[shown[0],tmp,["Editor"]]], [[shown[0],"/elsewhere",shown[2]]], [shown,shown]):
+        save(projects, changed)
+        rejected(lambda: forget(shown))
+        assert load(projects) == changed
+    save(projects, [shown])
+    forget(shown)
+    assert not load(projects)
+    save(projects, [shown])
     assert (state/env['PROJECTS']).stat().st_mode&0o777==0o600
     (state/"link").symlink_to(path)
     rejected(lambda:read(state/"link"))
@@ -68,6 +80,48 @@ with tempfile.TemporaryDirectory() as tmp:
     rejected(lambda:env["resolve_reminder"](item,10))
     assert load(env["INBOX"])==[item]
     save(env["SCHEDULE"],[])
+    # Restart after every committed write, including a failure just before inbox replacement.
+    for stop in (1, 2, 3):
+        save(env["INBOX"],[item])
+        save(env["SCHEDULE"],[])
+        save(env["SNOOZES"],{})
+        writes = []
+        def interrupt(name, rows):
+            save(name, rows)
+            writes.append(name)
+            if len(writes) == stop:
+                raise OSError("interrupted")
+        with patch.dict(save.__globals__, save=interrupt):
+            rejected(lambda:env["resolve_reminder"](item,10,now=120))
+        def restarted(original,minutes,now):
+            import subprocess
+            subprocess.run([sys.executable, "-I", "-c",
+                "import json,runpy,sys; runpy.run_path(sys.argv[1])['resolve_reminder'](*json.loads(sys.argv[2]))",
+                str(here/"rusti-desk"), json.dumps([original, minutes, now])], check=True, timeout=10)
+        if load(env["INBOX"]):
+            restarted(item,10,now=180)
+        assert load(env["SCHEDULE"])==[[780,"One"]] and not load(env["INBOX"])
+    save(env["SNOOZES"],{})
+    second = [120, "One"]
+    save(env["INBOX"], [item,second])
+    save(env["SCHEDULE"], [])
+    for original in (item, second):
+        restarted(original,10,now=180)
+    assert load(env["SCHEDULE"])==[[840,"One"], [900,"One"]]
+    save(env["SCHEDULE"], [])
+    # Unfinished work with another title must not delay a new reminder.
+    other = [120, "Two"]
+    save(env["INBOX"], [item,other])
+    save(env["SNOOZES"], {env["fingerprint"](item):780})
+    restarted(other,10,now=120)
+    assert load(env["SCHEDULE"])==[[780,"Two"]]
+    save(env["SCHEDULE"], [])
+    later = [780,"One"]
+    save(env["INBOX"], [item,later])
+    save(env["SNOOZES"], {env["fingerprint"](item):780})
+    restarted(item,10,now=840)
+    assert load(env["INBOX"])==[later] and not load(env["SCHEDULE"])
+    save(env["INBOX"], [])
     env["options"](quick=["Agents","Projects"])
     env["options"](city="")
     assert load(env["OPTIONS"],{})["quick"]==["Agents","Projects"]
@@ -520,6 +574,35 @@ print('{{"agents":{{"blocked":3,"error":0,"finished":0,"working":0,"idle":0}}}}'
         app.do_command_line(Request("Gone"))
         assert not any(isinstance(w,env["Gtk"].Entry) for w in descendants(app.body))
         print("Spaces: GTK direct navigation, stale names and per-project drafts: OK")
+        # Render the real agent rows, including their accessible descriptions,
+        # and run a second poll without contacting a live agent or desktop.
+        def agent_rows(count, linked):
+            ticks, descriptions = [], []
+            group = ["g1","Demo",""]
+            rows = [(1, f"Agent {i}", "working", str(i), "rev") for i in range(count)]
+            desktop = {"Demo": ("w1", True, [("win","Editor","id")])}
+            queue = SimpleNamespace(idle_add=lambda fn:fn(),
+                                    timeout_add_seconds=lambda dt,fn:ticks.append((dt,fn)))
+            def describe(button, title):
+                if button.get_label()=="Open":
+                    descriptions.append(title)
+                return env["describe"](button, title)
+            app.space_key = "Demo"
+            with patch.dict(glob, GLib=queue, describe=describe,
+                            get_context=lambda *_:{"link":group if linked else None},
+                            read_space=lambda:(desktop,[(group,rows)])):
+                app.go("Spaces")
+                delay, tick = ticks.pop()
+                assert delay==4
+                tick()
+                buttons = [w.get_label() for w in descendants(app.body) if isinstance(w,Gtk.Button)]
+                assert descriptions==[r[1] for r in rows] and buttons.count("Open")==count
+                assert "Apply" in buttons and "Focus" in buttons and len(ticks)==1
+        for linked in (False,True):
+            for count in range(3):
+                agent_rows(count,linked)
+        print("Spaces: zero, one and two agents, automatic/linked, descriptions and refresh: OK")
+
         def version_labels():
             app.go("Versions")
             assert not app.note.get_label(), app.note.get_label()
@@ -595,8 +678,12 @@ print('{{"agents":{{"blocked":3,"error":0,"finished":0,"working":0,"idle":0}}}}'
 
         launches = []
         sample = {"time":1700000000000, "spaces":[{"name":"Atlas"}]}
+        def dispatch(row, space, plan, before_request):
+            before_request()
+            launches.append((row, space, plan))
+            return "Workspace opened."
         globals_.update(session_history=lambda: [sample], inspect_session=lambda row: [(1,"Atlas",())],
-                        resume_space=lambda *a: launches.append(a) or "Workspace opened.")
+                        resume_space=dispatch)
         # Allow async page loading and the real GTK dialog. Only the launch is synthetic.
         del app.task
         navigate("--sessions", "Recovery")

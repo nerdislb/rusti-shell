@@ -688,6 +688,7 @@ struct ControlCenterWidgets {
 
 struct ControlCenterInner {
     panel: rusti_core::panel::Panel,
+    overview: (bool, bool),
     runtime: tokio::runtime::Handle,
     app: Application,
     backdrop: PopupBackdrop,
@@ -1377,6 +1378,7 @@ impl ControlCenterPopup {
         let popup = Self {
             inner: Rc::new(RefCell::new(ControlCenterInner {
                 panel: Default::default(),
+                overview: (false, false),
                 runtime,
                 app: app.clone(),
                 backdrop: backdrop.clone(),
@@ -1421,6 +1423,16 @@ impl ControlCenterPopup {
             inner.panel = panel.clone();
             if let Some(w) = &inner.widgets {
                 w.tiles.arrange(panel);
+            }
+        }
+    }
+
+    pub(crate) fn sync_overview(&self, open: bool, allowed: bool) {
+        let mut inner = self.inner.borrow_mut();
+        if inner.overview != (open, allowed) {
+            inner.overview = (open, allowed);
+            if let Some(w) = &inner.widgets {
+                w.tiles.sync_overview(open, allowed);
             }
         }
     }
@@ -1528,6 +1540,9 @@ impl ControlCenterPopup {
                     Rc::clone(&self.inner),
                 );
                 widgets.tiles.arrange(&inner.panel);
+                widgets
+                    .tiles
+                    .sync_overview(inner.overview.0, inner.overview.1);
                 inner.widgets = Some(widgets);
             }
             if let Some(w) = &inner.widgets {
@@ -2407,7 +2422,7 @@ fn build_control_center_widgets(
                 displays.close();
             }
         }
-        if page != "controls"
+        if page != "session"
             && let Some(inner) = weak.upgrade()
         {
             let mut st = inner.borrow_mut();
