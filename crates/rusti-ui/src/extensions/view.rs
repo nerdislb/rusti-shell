@@ -148,14 +148,13 @@ impl Desktop {
         self.last.clear();
     }
 
-    pub fn update(&mut self, bars: &[(gdk::Monitor, BarWindow)], cards: Vec<Card>) {
-        if cards.is_empty() || !gtk4_layer_shell::is_supported() {
-            self.close();
-            return;
+    pub fn target(&self, bars: &[(gdk::Monitor, BarWindow)]) -> Option<usize> {
+        if !gtk4_layer_shell::is_supported() {
+            return None;
         }
         // Pin the first output for this session. Never follow the pointer or
         // move a private card onto the projector when a laptop is undocked.
-        let target = bars.iter().find(|(mon, _)| {
+        bars.iter().position(|(mon, _)| {
             mon.is_valid()
                 && mon.connector().is_some_and(|s| {
                     !s.is_empty()
@@ -164,8 +163,11 @@ impl Desktop {
                             .as_ref()
                             .is_none_or(|name| name == s.as_str())
                 })
-        });
-        let Some((monitor, bar)) = target else {
+        })
+    }
+
+    pub fn update(&mut self, target: Option<&(gdk::Monitor, BarWindow)>, cards: Vec<Card>) {
+        let Some((monitor, bar)) = target.filter(|_| !cards.is_empty()) else {
             self.close();
             return;
         };

@@ -16,8 +16,10 @@ layer. The original bar layout and its existing widgets stay independent.
 Mirrors use the original producer. Removing or disabling the bar widget
 also hides the mirror. Icons, tooltips, dashboards and actions stay on the
 original widget. Icon-only widgets have no desktop display. The task
-counter reads the local Desk list only when selected. A missing list means
-zero tasks. A malformed or unsafe list hides the count.
+counter uses one reader for both areas. It stops watching the Desk list
+when neither placement is visible and reads a fresh count when shown again.
+A missing list means zero tasks. A malformed or unsafe list hides the count.
+External publishers can still send updates while the cards are hidden.
 
 ## Add a widget
 

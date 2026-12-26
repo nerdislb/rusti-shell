@@ -13,7 +13,7 @@ use async_channel::Sender;
 use catalog::Entry;
 pub(crate) use catalog::{Catalog, MAX_PLACED, Source};
 use chrono::Local;
-use gtk4::gdk;
+use gtk4::{gdk, prelude::WidgetExt};
 use rusti_core::{Config, widget::WidgetData};
 use tasks::Tasks;
 use tokio::runtime::Handle;
@@ -103,8 +103,10 @@ impl Registry {
         }
     }
 
-    fn tasks(&self) -> bool {
-        self.slots.iter().any(|s| s.entry.source == Source::Tasks)
+    fn needs_tasks(&self, bar: bool, desktop: bool) -> bool {
+        self.slots
+            .iter()
+            .any(|s| s.entry.source == Source::Tasks && ((s.bar && bar) || (s.desktop && desktop)))
     }
 
     fn cards(&self, hub: &Hub, count: Option<usize>) -> (Vec<Card>, Vec<Card>) {
@@ -178,18 +180,8 @@ impl Extensions {
         }
     }
 
-    pub fn configure(&mut self, config: &Config, runtime: &Handle, tx: &Sender<UiAction>) {
+    pub fn configure(&mut self, config: &Config) {
         self.registry.configure(&self.catalog, config);
-        if self.registry.tasks() {
-            if let Some(tasks) = &self.tasks {
-                tasks.refresh();
-            } else {
-                self.generation = self.generation.wrapping_add(1);
-                self.tasks = Some(Tasks::new(runtime, tx.clone(), self.generation));
-            }
-        } else {
-            self.tasks = None;
-        }
         if !self.registry.slots.iter().any(|s| s.desktop) {
             self.desktop = view::Desktop::default();
         }
@@ -217,16 +209,40 @@ impl Extensions {
             slot.last = Card::from_data(&slot.entry.title, data);
         }))
     }
-    pub fn sync(&mut self, allowed: bool, bars: &mut [(gdk::Monitor, BarWindow)], hub: &Hub) {
-        let (strip, cards) = if allowed {
+    pub fn sync(
+        &mut self,
+        allowed: bool,
+        bars: &mut [(gdk::Monitor, BarWindow)],
+        hub: &Hub,
+        runtime: &Handle,
+        tx: &Sender<UiAction>,
+    ) {
+        let bar_visible = allowed
+            && !self.registry.slots.is_empty()
+            && bars.iter().any(|(_, bar)| bar.window().is_visible());
+        let target = if allowed && self.registry.slots.iter().any(|s| s.desktop) {
+            self.desktop.target(bars)
+        } else {
+            None
+        };
+        // One reader for both surfaces. Drop the monitor and cached count while
+        // hidden. A fresh generation ignores late replies from the old reader.
+        if !self.registry.needs_tasks(bar_visible, target.is_some()) {
+            self.tasks = None;
+        } else if self.tasks.is_none() {
+            self.generation = self.generation.wrapping_add(1);
+            self.tasks = Some(Tasks::new(runtime, tx.clone(), self.generation));
+        }
+        let (strip, cards) = if bar_visible || target.is_some() {
             self.registry
                 .cards(hub, self.tasks.as_ref().and_then(|t| t.count))
         } else {
             (vec![], vec![])
         };
         for (_, bar) in bars.iter_mut() {
-            bar.extensions.update(&strip);
+            bar.extensions
+                .update(if bar_visible { &strip } else { &[] });
         }
-        self.desktop.update(bars, cards);
+        self.desktop.update(target.map(|i| &bars[i]), cards);
     }
 }

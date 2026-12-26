@@ -480,6 +480,14 @@ def check(work, run, start, ctl, mapped, pointer, daemon, until, require, env, c
         until(absent, "unsafe task data hidden")
         tasks.chmod(0o600)
         until(visible, "private task data restored")
+        # A hidden reader must resume with current data, even when Desk
+        # replaced the file while both placements were hidden.
+        ctl("focus", "on")
+        until(absent, "task count hidden")
+        set_tasks(["Changed in Focus"])
+        require(absent(), "task change bypassed Focus")
+        ctl("focus", "off")
+        until(lambda: visible() and pixels() == first, "fresh task count after Focus")
         ctl("widget", "set", "build", '{"text":"Rusti","percent":74}')
         def two():
             return len(visible()) == 1 and visible()[0]["h"] > item["h"]

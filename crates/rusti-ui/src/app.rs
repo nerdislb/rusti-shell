@@ -429,7 +429,13 @@ impl DaemonState {
 
     fn sync_extensions(&mut self) {
         let allowed = self.private_content_allowed() && !self.capture.in_progress();
-        self.extensions.sync(allowed, &mut self.bars, &self.widgets);
+        self.extensions.sync(
+            allowed,
+            &mut self.bars,
+            &self.widgets,
+            &self.runtime,
+            &self.ui_action_tx,
+        );
     }
 
     fn sync_toasts(&mut self) {
@@ -628,8 +634,7 @@ impl DaemonState {
         self.calendar.reminders.configure_calendar(&config.calendar);
         self.project_colors = self.launcher.refresh_projects(&config.launcher);
         self.widgets.sync(&config);
-        self.extensions
-            .configure(&config, &self.runtime, &self.ui_action_tx);
+        self.extensions.configure(&config);
         self.agents.sync(&config.agents);
         self.notification_client
             .set_muted_apps(config.muted_app_names());
@@ -983,7 +988,7 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
 
     let catalog = crate::extensions::Catalog::load(&config_store.paths().dir);
     let mut extensions = crate::extensions::Extensions::new(catalog);
-    extensions.configure(config_store.config(), &ctx.runtime, &ui_action_tx);
+    extensions.configure(config_store.config());
     let (widgets, widget_rx) = crate::widget::Hub::new(ctx.runtime.clone(), config_store.config());
     let (agents, agents_rx) = crate::agents::Hub::new(
         ctx.runtime.clone(),
@@ -1689,6 +1694,7 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                     let mut st = state_for_control.borrow_mut();
                     st.profiles.toggle_bar();
                     st.update_bar_visibility();
+                    st.sync_extensions();
                     let _ = reply_tx.send(ControlResponse::Ok);
                 }
                 ControlRequest::ToggleOverview => {

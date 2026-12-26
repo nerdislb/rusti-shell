@@ -89,7 +89,7 @@ fn bounded_and_independent_placements() {
         registry.slots.iter().filter(|s| s.desktop).count(),
         MAX_PLACED
     );
-    assert!(registry.tasks());
+    assert!(registry.needs_tasks(false, true));
     assert!(!registry.slots[3].desktop);
 }
 
@@ -138,4 +138,21 @@ async fn desktop_mirrors_only_an_existing_visible_producer() {
     c.widget_visibility.insert("activity".into(), false);
     registry.configure(&Catalog::default(), &c);
     assert!(registry.slots.is_empty());
+}
+
+#[test]
+fn task_reader_requires_at_least_one_visible_destination() {
+    let mut registry = Registry::default();
+    for bar in [false, true] {
+        for desktop in [false, true] {
+            let settings = config(&format!(
+                "[bar_extensions]\ntasks={bar}\n[desktop_widgets]\ntasks={desktop}"
+            ));
+            registry.configure(&Catalog::default(), &settings);
+            assert!(!registry.needs_tasks(false, false));
+            assert_eq!(registry.needs_tasks(true, false), bar);
+            assert_eq!(registry.needs_tasks(false, true), desktop);
+            assert_eq!(registry.needs_tasks(true, true), bar || desktop);
+        }
+    }
 }
