@@ -40,9 +40,19 @@ impl LockedTarget {
     /// Sync contents before publishing the replacement. After rename the
     /// new file is authoritative even on filesystems without directory sync.
     pub fn replace(&self, bytes: &[u8]) -> io::Result<()> {
+        self.replace_checked(bytes, || Ok(()))
+    }
+
+    /// Check for non-cooperating edits after the slow write and sync, just before rename.
+    pub(crate) fn replace_checked(
+        &self,
+        bytes: &[u8],
+        check: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         let mut temp = tempfile::NamedTempFile::new_in(&self.root)?;
         temp.write_all(bytes)?;
         temp.as_file().sync_all()?;
+        check()?;
         temp.persist(&self.target).map_err(|e| e.error)?;
         self.sync();
         Ok(())

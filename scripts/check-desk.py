@@ -515,5 +515,41 @@ print('{{"agents":{{"blocked":3,"error":0,"finished":0,"working":0,"idle":0}}}}'
         info["builds"]["1-A"]={"error":"checksum mismatch"}
         labels=version_labels()
         assert "Roll back…" not in labels and "Unavailable · integrity check failed" in labels
+        # Exercise both deep links and the actual confirmation path with synthetic data.
+        globals_ = env["recovery_cli"].__globals__
+        saved = {"id":"a"*64, "time":1700000000000, "kind":"manual", "values":{"bar.width":36}}
+        latest = dict(saved, id="c"*64, kind="auto", time=1700000001000, values={"bar.width":42})
+        calls = []
+        def recovery(*args):
+            calls.append(args)
+            return {"entries":[latest, saved], "current":{"bar.width":42}, "revision":"b"*64,
+                    "limit":32, "automatic":True}
+        globals_["recovery_cli"] = recovery
+        def wait_until(check):
+            end = time.monotonic() + 4
+            while time.monotonic() < end:
+                env["GLib"].MainContext.default().iteration(False)
+                if check():
+                    return
+                time.sleep(.005)
+            raise AssertionError("Recovery page did not update")
+        navigate("--sessions", "Recovery")
+        assert app.recovery_view == "sessions"
+        navigate("--recovery", "Recovery")
+        wait_until(lambda: any(isinstance(w, Gtk.Button) and w.get_label() == "Restore…"
+                               for w in descendants(app.body)))
+        assert widget(Gtk.DropDown, lambda w: w.get_selected() == 1) is not None
+        button = widget(Gtk.Button, lambda w: w.get_label() == "Restore…")
+        button.emit("clicked")
+        wait_until(lambda: len(app.win.get_toplevels()) > 1)
+        dialog = next(w for w in app.win.get_toplevels() if w.get_transient_for() == app.win)
+        assert not any(args[0]=="restore" for args in calls)
+        cancel = next(w for w in descendants(dialog) if isinstance(w,Gtk.Button) and w.get_label()=="Cancel")
+        cancel.emit("clicked")
+        wait_until(lambda: not dialog.get_visible())
+        assert not any(args[0]=="restore" for args in calls)
+        widget(Gtk.Button, lambda w:w.get_label()=="Back up now").emit("clicked")
+        wait_until(lambda: not app.recovery_pending and ("save",) in calls)
+        print("Recovery: two deep links, restore dialog, cancellation and manual backup OK")
         app.win.close()
         print("Desk: all GTK views, running and selected builds, blocked rollback: OK")

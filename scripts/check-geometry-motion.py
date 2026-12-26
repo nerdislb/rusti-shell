@@ -405,7 +405,7 @@ def check_profiles(work, run, start, ctl, mapped):
     print("Focus start, cancellation and timed expiry OK")
 
 
-def run_full_compositor_check(work: Path, children: list, idle_secs: int, profiles=False, previews=False):
+def run_full_compositor_check(work: Path, children: list, idle_secs: int, profiles=False, previews=False, recovery=False):
     require(
         re.fullmatch(r"[/a-zA-Z0-9._-]+", str(work)) and len(str(work)) < 64,
         f"unsafe or long TMPDIR: {work}",
@@ -611,6 +611,14 @@ esac
             return
         assert_bar_36("initial startup")
 
+        if recovery:
+            import runpy
+            recovery_test = runpy.run_path(str(ROOT / "scripts/check-recovery.py"))["check_private"]
+            recovery_test(work, run, start, ctl, stop, until, env)
+            ctl("quit")
+            require(daemon.wait(timeout=5) == 0, "shell did not stop cleanly")
+            return
+
         if profiles:
             check_profiles(work, run, start, ctl, mapped)
             ctl("quit")
@@ -808,6 +816,7 @@ def main():
     )
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--profiles", action="store_true", help="Test application rules and timed focus on the private output.")
+    modes.add_argument("--recovery", action="store_true", help="Test settings and session recovery on a private output.")
     modes.add_argument("--previews", action="store_true", help="Test live window previews on an isolated Ink desktop.")
     args = parser.parse_args()
 
@@ -825,7 +834,7 @@ def main():
         work = Path(name).resolve()
         children = []
         try:
-            run_full_compositor_check(work, children, max(15, args.idle_secs), args.profiles, args.previews)
+            run_full_compositor_check(work, children, max(15, args.idle_secs), args.profiles, args.previews, args.recovery)
         except Exception:
             for log in sorted(work.glob("*.log")):
                 print(f"--- {log.name} ---", file=sys.stderr)

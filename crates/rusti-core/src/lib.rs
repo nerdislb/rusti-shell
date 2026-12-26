@@ -3,6 +3,7 @@
 pub mod config;
 pub mod control;
 pub mod panel;
+pub mod recovery;
 pub mod storage;
 pub mod theme;
 pub mod wallpaper_theme;

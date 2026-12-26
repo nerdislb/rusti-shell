@@ -58,6 +58,7 @@ jobs:
       - name: Offline Desk, release selection and update fixtures
         run: |
           /usr/bin/python3 -I scripts/check-desk.py
+          /usr/bin/python3 -I scripts/check-recovery.py
           /usr/bin/python3 -I scripts/check-local-versions.py
           /usr/bin/python3 -I scripts/check-updates.py
       - name: Session fixtures (no compositor)

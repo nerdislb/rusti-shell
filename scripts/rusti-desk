@@ -24,6 +24,10 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
+try:
+    from gi.repository.GioUnix import DesktopAppInfo
+except ImportError:
+    from gi.repository.Gio import DesktopAppInfo
 
 HOME = Path.home()
 STATE = Path(os.getenv("XDG_STATE_HOME") or HOME / ".local/state") / "rusti"
@@ -262,7 +266,7 @@ def task_groups():
 
 def task_cli(args):
     parser = argparse.ArgumentParser(description="Manage local Rusti Desk tasks without a display.",
-                                     epilog="Open Desk with no arguments, --tasks, --spaces or --space=NAME.")
+                                     epilog="Open Desk with no arguments, --tasks, --spaces, --space=NAME, --recovery or --sessions.")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--add-task", metavar="TITLE")
     mode.add_argument("--list-tasks", action="store_true")
@@ -809,6 +813,323 @@ def window_ids():
         return []
 
 
+# Recovery stores only values vetted by the shell. Keep arbitrary config text,
+# start commands and file paths out of both the Desk protocol and history.
+RECOVERY_FIELDS = {
+    "appearance.profile": "Color profile", "bar.width": "Bar width",
+    "bar.opacity": "Bar opacity", "dock.icon_size": "Dock icon size",
+    "control_center.tiles": "Quick controls", "animations.enabled": "Animations",
+    "animations.duration_ms": "Animation duration", "animations.intensity": "Motion intensity",
+    "notifications.fullscreen_dnd": "Quiet in fullscreen", "battery.warnings": "Battery warnings",
+    "battery.threshold": "Battery warning level", "battery.power_saver": "Battery power saver",
+    "services.osd_timeout_ms": "Indicator duration", "services.audio_step_percent": "Volume step",
+    "services.brightness_step_percent": "Brightness step", "services.max_volume_percent": "Volume limit",
+}
+
+
+def recovery_cli(*args):
+    try:
+        return json.loads(run(["rustictl", "recovery", *args], timeout=6))
+    except sp.CalledProcessError as e:
+        error = e.stderr or b""
+        if b"Refresh Recovery" in error:
+            raise Stale("Settings or backup changed. Refresh Recovery.") from None
+        if b"unrecognized subcommand" in error:
+            raise Stale("Recovery needs a matching rustictl. Sessions are still available.") from None
+        if b"Unreadable settings history" in error:
+            raise Stale("Damaged history. Your settings and backups were left intact.") from None
+        if b"config.toml" in error:
+            raise Stale("Check config.toml and its permissions before using Recovery.") from None
+        raise Stale("Could not access settings or history. Check permissions and refresh.") from None
+
+
+def restore_setting(row, revision, key):
+    recovery_cli("restore", key, "--snapshot", row["id"], "--expect", revision)
+    try:
+        run(["rustictl", "reload"], timeout=8)
+        return "Setting restored. The previous value is in Before restore."
+    except (OSError, sp.SubprocessError):
+        return "Saved to disk. Live reload unconfirmed. Check rustictl doctor."
+
+
+def setting_text(key, value):
+    if isinstance(value, bool):
+        return "On" if value else "Off"
+    if key == "control_center.tiles":
+        def tile(item):
+            if isinstance(item, dict):
+                return f"{item['label']} ({item['timer']}, {item['minutes']} min)"
+            return item.replace("-", " ").capitalize()
+        return " · ".join(map(tile, value)) or "No tiles"
+    if key == "bar.opacity":
+        return f"{value * 100:.5g}%"
+    if key.endswith("_ms"):
+        return f"{value} ms"
+    if key.endswith(("_percent", ".threshold", ".intensity")):
+        return f"{value}%"
+    if key in ("bar.width", "dock.icon_size"):
+        return f"{value} px"
+    return str(value).capitalize()
+
+
+def local_stamp(ms):
+    return dt.datetime.fromtimestamp(ms / 1000).strftime("%d %b %Y  ·  %H:%M:%S")
+
+
+# Saved on demand only. No window titles, command lines, environment, transient
+# window handles, document paths, agent conversations or screenshot data.
+SESSIONS = "desk-sessions.json"
+SESSION_LIMIT = 8
+DIGEST = re.compile("[0-9a-f]{64}")
+SAFE_ID = re.compile("[A-Za-z0-9][A-Za-z0-9._+-]{0,127}")
+SESSION_CHANGED = "Session, workspace or application changed. Refresh before resuming."
+
+
+def session_check(ok):
+    if not ok:
+        raise Stale(SESSION_CHANGED)
+
+
+def session_history():
+    rows = load(SESSIONS)
+    session_check(len(rows) <= SESSION_LIMIT)
+    for row in rows:
+        session_check(set(row) == {"time", "spaces", "id"} and type(row["time"]) is int
+                      and 0 <= row["time"] < 32503680000000 and isinstance(row["spaces"], list)
+                      and 1 <= len(row["spaces"]) <= 64
+                      and row["id"] == fingerprint("session-1", row["time"], row["spaces"]))
+        for space in row["spaces"]:
+            session_check(set(space) == {"name", "index", "output", "project", "apps"})
+            name, index, output = space["name"], space["index"], space["output"]
+            session_check(type(index) is int and isinstance(name, str) and isinstance(output, str)
+                          and ((name and name.isprintable() and len(name.encode()) <= 64
+                                and not name.startswith("-") and index == 0 and not output)
+                               or (not name and 1 <= index <= 64 and SAFE_ID.fullmatch(output))))
+            session_check(isinstance(space["apps"], list) and len(space["apps"]) <= 32)
+            if space["project"]:
+                session_check(name and DIGEST.fullmatch(space["project"]) and not space["apps"])
+            else:
+                session_check(space["project"] == "" and (space["apps"] or name))
+            for app, desktop, digest in space["apps"]:
+                session_check(SAFE_ID.fullmatch(app) and SAFE_ID.fullmatch(desktop)
+                              and DIGEST.fullmatch(digest))
+    return rows
+
+
+def workspace_snapshot():
+    spaces = json.loads(run(["umbriel", "workspaces", "--json"], 2))
+    windows = json.loads(run(["umbriel", "windows", "--json"], 2))
+    seen = set()
+    for ws in spaces:
+        session_check(ws["id"] and ws["id"] not in seen and type(ws["named"]) is bool)
+        seen.add(ws["id"])
+        own = [w for w in windows if w["workspace"] == ws["id"]]
+        session_check(ws["window_count"] == len(own))
+        ws["windows"] = [w.get("app_id") or "" for w in own if w.get("app_id") != "org.rusti.Desk"]
+    session_check(all(w["workspace"] in seen for w in windows))
+    return spaces
+
+
+def session_apps():
+    """Only unambiguous desktop IDs or StartupWMClass. Never match a title or a substring."""
+    apps = {}
+    for entry in Gio.AppInfo.get_all():
+        key = entry.get_id() or ""
+        if not (key.endswith(".desktop") and SAFE_ID.fullmatch(key[:-8]) and entry.should_show()
+                and hasattr(entry, "get_startup_wm_class") and entry.get_filename()):
+            continue
+        for match in {key[:-8], entry.get_startup_wm_class()}:
+            if match and SAFE_ID.fullmatch(match):
+                apps.setdefault(match.lower(), set()).add(key[:-8])
+    return apps
+
+
+def resolve_session_app(index, app):
+    keys = index.get(app.lower(), ())
+    if len(keys) != 1:
+        return None
+    key = next(iter(keys))
+    # Resolve against the installed entry again. The saved ID never supplies
+    # a path, executable, argument list or a command to Umbriel.
+    entry = DesktopAppInfo.new(key + ".desktop")
+    if not entry or not entry.should_show() or not entry.get_filename():
+        return None
+    try:
+        path = Path(entry.get_filename())
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            data = f.read(262145)
+        if len(data) > 262144:
+            return None
+        fingerprint_now = fingerprint("desktop-1", key, str(path),
+                                      hashlib.sha256(data).hexdigest(), entry.get_commandline())
+        return [app, key, fingerprint_now], entry
+    except OSError:
+        return None
+
+
+def session_target(saved, live):
+    if name := saved["name"]:
+        matches = [w for w in live if w["named"] and w["name"] == name]
+    else:
+        if not any(w["output"] == saved["output"] for w in live):
+            raise Stale("Saved display unavailable. Reconnect it and refresh.")
+        matches = [w for w in live if w["output"] == saved["output"] and w["index"] == saved["index"]]
+        if any(w["named"] for w in matches):
+            raise Stale("This number now belongs to a named workspace. Nothing will open here.")
+    if len(matches) > 1:
+        raise Stale("More than one workspace matches. Rename one and refresh.")
+    return matches[0] if matches else None
+
+
+def count_label(count, unit):
+    return f"{count} {unit}" + ("" if count == 1 else "s")
+
+
+def capture_session():
+    catalog, conflicts = space_catalog()
+    live = workspace_snapshot()
+    index = session_apps()
+    saved, skipped = [], 0
+    for ws in live:
+        name = ws["name"] if ws["named"] else ""
+        if not name and not ws["windows"]:
+            continue
+        if name in conflicts or (ws["named"] and (not name or name.startswith("-")
+                or not name.isprintable() or len(name.encode()) > 64)):
+            skipped += 1
+            continue
+        row = dict(name=name, index=0 if name else ws["index"], output="" if name else ws["output"],
+                   project=catalog[name][3] if name in catalog else "", apps=[])
+        if not name and (not SAFE_ID.fullmatch(row["output"]) or not 1 <= row["index"] <= 64):
+            skipped += 1
+            continue
+        session_check(session_target(row, live) is ws)
+        # A project is one unit. Never start both a preset and its individual apps.
+        if not row["project"]:
+            found = set()
+            for app in dict.fromkeys(ws["windows"]):
+                resolved = SAFE_ID.fullmatch(app) and resolve_session_app(index, app)
+                if not resolved:
+                    skipped += 1
+                    continue
+                spec = resolved[0]
+                if spec[1] not in found:
+                    found.add(spec[1])
+                    row["apps"].append(spec)
+            if not name and not found:
+                continue
+        saved.append(row)
+    if not saved:
+        raise Stale("No eligible projects, named workspaces or installed apps to save.")
+    if len(saved) > 64 or any(len(w["apps"]) > 32 for w in saved):
+        raise Stale("Too many workspaces or applications. Nothing saved.")
+    stamp = time.time_ns() // 1000000
+    row = dict(time=stamp, spaces=saved, id=fingerprint("session-1", stamp, saved))
+    with locked():
+        rows = session_history()
+        if rows and rows[0]["spaces"] == saved:
+            message = "Already saved."
+        else:
+            rows.insert(0, row)
+            rows = rows[:SESSION_LIMIT]
+            if len(json.dumps(rows, ensure_ascii=False).encode()) > 65536:
+                raise Stale("Session storage full. Forget an older session and try again.")
+            save(SESSIONS, rows)
+            message = f"Saved {count_label(len(saved), 'workspace')}."
+    return message + (f" Skipped {count_label(skipped, 'unsupported item')}." if skipped else "")
+
+
+def forget_session(row):
+    with locked():
+        rows = session_history()
+        session_check(row in rows)
+        rows.remove(row)
+        save(SESSIONS, rows)
+    return "Session removed. Open windows were left alone."
+
+
+def session_title(space):
+    return space["name"] or f"Workspace {space['index']}  ·  {space['output']}"
+
+
+def session_project(space, projects):
+    catalog, conflicts = projects
+    name = space["name"]
+    current = catalog.get(name)
+    if name in conflicts or (current[3] if current else "") != space["project"]:
+        raise Stale("Project changed or ambiguous. Check Spaces and save a new session.")
+    return current
+
+
+def session_plan(space, projects, live, index):
+    project = session_project(space, projects)
+    target = session_target(space, live)
+    identity = target["id"] if target else None
+    if project:
+        apps = ", ".join(project[2])
+        return (identity, f"Project  ·  {project[0]}\n{apps}\nSwitch if occupied, otherwise start the preset.", ())
+    missing, present = [], []
+    for app, key, digest in space["apps"]:
+        value = resolve_session_app(index, app)
+        if not value or value[0] != [app, key, digest]:
+            raise Stale(f"{key} changed or is unavailable. Check the app and save a new session.")
+        active = any(key in index.get(a.lower(), ()) for w in live for a in w["windows"])
+        (present if active else missing).append(key)
+    detail = []
+    if missing:
+        detail.append("Open  ·  " + ", ".join(missing))
+    if present:
+        detail.append("Already running  ·  " + ", ".join(present))
+    return identity, "\n".join(detail) or "Open workspace", tuple(missing)
+
+
+def inspect_session(row):
+    live, projects, index = workspace_snapshot(), space_catalog(), session_apps()
+    plans = []
+    for space in row["spaces"]:
+        try:
+            plans.append(session_plan(space, projects, live, index))
+        except Stale as error:
+            plans.append(str(error))
+    return plans
+
+
+def resume_space(row, space, plan):
+    session_check(isinstance(plan, tuple) and row in session_history() and space in row["spaces"])
+    live, projects, index = workspace_snapshot(), space_catalog(), session_apps()
+    session_check(plan == session_plan(space, projects, live, index))
+    if project := session_project(space, projects):
+        return open_project(space["name"], project)
+    args = ([space["name"], "--create"] if space["name"] else
+            ["--index", str(space["index"]), "--output", space["output"]])
+    run(["umbriel", "msg", "workspace-switch", *args], 3)
+    started = 0
+    expected = plan[0]
+    try:
+        current = session_target(space, workspace_snapshot())
+        session_check(current and current["focused"] and (not expected or current["id"] == expected))
+        expected = current["id"]
+        for app, key, digest in space["apps"]:
+            if key not in plan[2]:
+                continue
+            index = session_apps()
+            value = resolve_session_app(index, app)
+            session_check(value and value[0] == [app, key, digest])
+            live = workspace_snapshot()
+            current = session_target(space, live)
+            session_check(current and current["focused"] and current["id"] == expected)
+            if any(key in index.get(a.lower(), ()) for w in live for a in w["windows"]):
+                continue
+            session_check(value[1].launch([], None))
+            started += 1
+    except (OSError, ValueError, GLib.Error, sp.SubprocessError):
+        return f"Stopped after {count_label(started, 'launch request')}. Refresh and check the workspace."
+    return f"Workspace opened. Requested {count_label(started, 'app')}." if started else "Workspace opened."
+
+
 def box(horizontal=False, gap=9):
     return Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL if horizontal else Gtk.Orientation.VERTICAL,spacing=gap)
 
@@ -858,7 +1179,7 @@ def desk_style():
     .rusti-desk button {background:@rd_hover; box-shadow:none; border: 1px solid @rd_border;
                        border-radius: 9px; color:@rd_fg; padding: 7px 12px; font-weight:500;}
     .rusti-desk button.flat {background:transparent; color:@rd_muted; border-color:transparent;}
-    .desk-nav button {padding: 10px 12px;}
+    .desk-nav button {padding: 7px 12px;}
     .rusti-desk button:hover {background:mix(@rd_hover,@rd_accent,.14); color:@rd_fg;}
     .rusti-desk button.suggested-action {background:@rd_accent; color:@rd_bg; font-weight:700;}
     .desk-nav button.flat.suggested-action {background: @rd_hover; color:@rd_accent; border-color:@rd_border;}
@@ -866,6 +1187,7 @@ def desk_style():
     .rusti-desk entry, .rusti-desk textview text {color:@rd_fg; background:@rd_surface; caret-color:@rd_fg;}
     .rusti-desk entry {border: 1px solid @rd_border; border-radius: 9px; padding:6px 12px;}
     .rusti-desk entry:focus-within {border-color:@rd_accent;}
+    .rusti-desk dropdown > button {background:@rd_surface; color:@rd_fg;}
     .rusti-desk entry placeholder {color:@rd_muted;}
     .rusti-desk textview {padding: 12px; background:@rd_surface;}
     .desk-body {padding: 21px 24px 18px;}
@@ -880,12 +1202,15 @@ def desk_style():
 
 class Desk(Gtk.Application):
     __gtype_name__ = "RustiDeskApplication"
-    pages = ("Today","Tasks","Spaces","Agents","Projects","Clipboard","Shortcuts","Profiles","Settings","Versions")
+    pages = ("Today","Tasks","Spaces","Agents","Projects","Clipboard","Shortcuts","Profiles","Settings","Recovery","Versions")
 
     def __init__(self):
         super().__init__(application_id="org.rusti.Desk", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.space_key = None
         self.space_drafts = {}
+        self.recovery_view = "settings"
+        self.resuming = {}
+        self.recovery_pending = False
         self.task_windows = {}
         self.win = None
         self.page = "Today"
@@ -894,9 +1219,12 @@ class Desk(Gtk.Application):
     def do_command_line(self, command_line):
         args = command_line.get_arguments()[1:]
         if args:
-            if len(args) != 1 or not (args[0] in ("--tasks", "--spaces") or args[0].startswith("--space=")):
+            if len(args) != 1 or not (args[0] in ("--tasks", "--spaces", "--recovery", "--sessions") or args[0].startswith("--space=")):
                 return 2
             page = "Tasks" if args[0] == "--tasks" else "Spaces"
+            if args[0] in ("--recovery", "--sessions"):
+                page = "Recovery"
+                self.recovery_view = "sessions" if args[0] == "--sessions" else "settings"
             if page == "Spaces":
                 self.space_key = args[0].partition("=")[2] or None
             if self.win:
@@ -920,7 +1248,7 @@ class Desk(Gtk.Application):
         nav.add_css_class("desk-nav")
         self.nav={}
         nav.append(label("RUSTI DESK","desk-brand"))
-        icons=["x-office-calendar","view-list","view-grid","utilities-terminal","folder","edit-paste","input-keyboard","focus-windows","emblem-system","document-revert"]
+        icons=["x-office-calendar","view-list","view-grid","utilities-terminal","folder","edit-paste","input-keyboard","focus-windows","emblem-system","document-save","document-revert"]
         for name,icon in zip(self.pages,icons):
             b=btn(name,lambda n=name:self.go(n),"flat")
             b.set_child(append(box(True,12),Gtk.Image.new_from_icon_name(icon+"-symbolic"),label(name)))
@@ -1623,6 +1951,9 @@ class Desk(Gtk.Application):
             options(quick=names,city=city.get_text().strip())
             self.note.set_label("Saved for Today.")
         self.add(self.action("Save preferences",apply,"suggested-action"))
+        self.section("Recovery")
+        self.row("Restore settings or reopen a saved workspace.",
+                 self.action("Recovery", lambda: self.recovery_tab("settings")))
         self.section("Local versions")
         self.row("Check the running build or restore a previous one.",
                  self.action("Versions", lambda: self.go("Versions")))
@@ -1638,6 +1969,203 @@ class Desk(Gtk.Application):
         live = info and info["running"]
         self.build_label.set_label("Build  " + live["rustid"][:12] if live else "Local desktop")
         self.build_label.set_tooltip_text(live["name"] if live else None)
+
+    def recovery(self):
+        tabs = box(True)
+        tabs.set_homogeneous(True)
+        for key, title in (("settings", "Settings history"), ("sessions", "Saved sessions")):
+            tabs.append(self.action(title, lambda k=key: self.recovery_tab(k),
+                                    "suggested-action" if self.recovery_view == key else ""))
+        self.add(tabs)
+        if self.recovery_view == "sessions":
+            self.saved_sessions()
+            return
+        self.add(label("Loading local settings…", "desk-note"))
+        progress = self.body.get_last_child()
+
+        def loaded(data):
+            progress.set_visible(False)
+            automatic = "Automatic backups on" if data["automatic"] else "Automatic backups off"
+            self.row(f"{automatic}\nUp to {data['limit']} backups on this computer",
+                     self.action("Back up now", self.back_up))
+            self.add(label("Appearance, controls, sound, motion and battery settings. "
+                           "Commands, files and app activity stay out of these backups.", "desk-note"))
+            # Show the most recent usable undo by default, even when the last
+            # automatic snapshot is identical to the current settings.
+            initial = next((i for i, r in enumerate(data["entries"])
+                            if r["values"] != data["current"]), 0)
+            self.snapshot_picker(data["entries"], "No settings saved yet.", self.settings_caption,
+                                 lambda parent, row: self.show_settings(data, parent, row), initial)
+
+        self.task(lambda: recovery_cli("list"), loaded)
+
+    def back_up(self):
+        def save_now():
+            recovery_cli("save")
+            return "Settings backed up."
+        self.recovery_work(save_now)
+
+    def recovery_tab(self, key):
+        self.recovery_view = key
+        self.go("Recovery")
+
+    def recovery_work(self, worker):
+        if self.recovery_pending:
+            return
+        self.recovery_pending = True
+        self.note.set_label("Working…")
+        self.hold()
+
+        def finish(message):
+            self.recovery_pending = False
+            try:
+                if self.win and self.win.get_visible() and self.page == "Recovery":
+                    self.go("Recovery")
+                    self.note.set_label(message)
+            finally:
+                self.release()
+            return False
+
+        def job():
+            try:
+                result = worker()
+            except Stale as error:
+                result = str(error)
+            except Exception:
+                result = "Operation not confirmed. Refresh and check the current state."
+            GLib.idle_add(finish, result)
+
+        threading.Thread(target=job, daemon=True).start()
+
+    def confirm_recovery(self, title, detail, action, worker):
+        if self.recovery_pending:
+            return
+        token = self.generation
+        dialog = Gtk.AlertDialog(message=title, detail=detail, modal=True,
+                                 buttons=["Cancel", action], cancel_button=0, default_button=0)
+
+        def decided(prompt, result):
+            try:
+                if prompt.choose_finish(result) == 1 and self.generation == token:
+                    self.recovery_work(worker)
+            except GLib.Error:
+                pass
+
+        dialog.choose(self.win, None, decided)
+
+    @staticmethod
+    def settings_caption(row):
+        return {"manual": "Manual", "before": "Before restore", "auto": "Automatic"}[row["kind"]]
+
+    def snapshot_picker(self, rows, empty, caption, render, initial=0):
+        if not rows:
+            self.section(empty)
+            return
+        self.section("Choose a saved version")
+        select = Gtk.DropDown.new_from_strings([
+            f"{local_stamp(r['time'])}   ·   {caption(r)}" for r in rows])
+        select.set_selected(initial)
+        self.add(select)
+        results = box()
+        self.add(results)
+
+        def changed(*_):
+            index = select.get_selected()
+            if index >= len(rows):
+                return
+            while child := results.get_first_child():
+                results.remove(child)
+            render(results, rows[index])
+
+        select.connect("notify::selected", changed)
+        changed()
+
+    def show_settings(self, data, parent, row):
+        changed, same = [], []
+        for key in RECOVERY_FIELDS:
+            if key in data["current"] and key in row["values"]:
+                (changed if data["current"][key] != row["values"][key] else same).append(key)
+        parent.append(label(f"{len(changed)} changed  ·  Current → Saved" if changed
+                            else "These settings match the current values.", "desk-section"))
+        for key in changed:
+            before = setting_text(key, data["current"][key])
+            after = setting_text(key, row["values"][key])
+            title = RECOVERY_FIELDS[key]
+            detail = (f"{title}\n\nCurrent   {before}\nSaved      {after}\n\n"
+                      "A backup of the current values will be saved first. "
+                      "Rusti will reload your configuration.")
+            button = self.action("Restore…", lambda k=key, d=detail: self.confirm_recovery(
+                "Restore this setting?", d, "Restore", lambda: restore_setting(row, data["revision"], k)))
+            card = append(box(True), append(box(gap=2), label(title),
+                          label(before + "  →  " + after, "desk-note")), button)
+            card.add_css_class("desk-item")
+            parent.append(card)
+        if same:
+            expander = Gtk.Expander(label=f"Matching settings  ·  {len(same)}")
+            fields = box(gap=5)
+            for key in same:
+                fields.append(label(RECOVERY_FIELDS[key] + "   " +
+                                    setting_text(key, data["current"][key]), "desk-note"))
+            expander.set_child(fields)
+            parent.append(expander)
+
+    def saved_sessions(self):
+        self.row("Save on demand  ·  Up to eight sessions",
+                 self.action("Save session", lambda: self.recovery_work(capture_session)))
+        self.add(label("Stores workspace names, project references and installed app IDs locally. "
+                       "Each workspace opens only after confirmation. Documents and window positions are not saved.",
+                       "desk-note"))
+        try:
+            sessions = session_history()
+        except (ValueError, KeyError, TypeError, OSError):
+            self.section("Cannot read saved sessions. Check the file and its permissions.")
+            return
+        self.snapshot_picker(
+            sessions, "No sessions saved yet.",
+            lambda row: count_label(len(row['spaces']), "workspace"), self.show_session)
+
+    def show_session(self, parent, row):
+        header = append(box(True), label("Resume one workspace", "desk-section"),
+                        self.action("Forget…", lambda: self.confirm_recovery(
+                            "Forget this session?", local_stamp(row["time"]) +
+                            "\nThis removes the saved entry. Your open apps stay as they are.",
+                            "Forget", lambda: forget_session(row)), "flat"))
+        parent.append(header)
+        progress = label("Checking workspaces and installed apps…", "desk-note")
+        parent.append(progress)
+
+        def loaded(plans):
+            if progress.get_parent() != parent:
+                return
+            progress.set_visible(False)
+            for space, plan in zip(row["spaces"], plans):
+                title = session_title(space)
+                card = box(True)
+                card.add_css_class("desk-item")
+                detail = plan if isinstance(plan, str) else plan[1]
+                card.append(append(box(gap=3), label(title, "space-title"), label(detail, "desk-note")))
+                if not isinstance(plan, str):
+                    card.append(self.action("Review…", lambda w=space,p=plan: self.confirm_resume(row, w, p)))
+                parent.append(card)
+
+        self.task(lambda: inspect_session(row), loaded,
+                  lambda: progress.set_label("Cannot inspect the current desktop. Refresh to try again."))
+
+    def confirm_resume(self, row, space, plan):
+        key = space["name"] or (space["index"], space["output"])
+        if self.resuming.get(key, 0) > time.monotonic():
+            self.note.set_label("Workspace already requested. Give the apps a moment.")
+            return
+
+        def start():
+            if self.resuming.get(key, 0) > time.monotonic():
+                raise Stale("Workspace already requested. Give the apps a moment.")
+            self.resuming[key] = time.monotonic() + 10
+            return resume_space(row, space, plan)
+
+        self.confirm_recovery("Resume " + session_title(space) + "?",
+                              plan[1] + "\n\nOpen apps stay in place. Apps may restore their own documents.",
+                              "Resume", start)
 
     def versions(self):
         self.add(label("Only Rusti and its command line tools change. Your apps, settings and operating system stay as they are.", "desk-note"))
@@ -1746,7 +2274,7 @@ if __name__=="__main__":
     try:
         STATE.mkdir(parents=True,exist_ok=True,mode=0o700)
         args = sys.argv[1:]
-        if not args or args[0] in ("--tasks", "--spaces") or args[0].startswith("--space="):
+        if not args or args[0] in ("--tasks", "--spaces", "--recovery", "--sessions") or args[0].startswith("--space="):
             raise SystemExit(Desk().run(sys.argv))
         if len(args) == 2 and args[0] == "--task-session":
             task_session(args[1])

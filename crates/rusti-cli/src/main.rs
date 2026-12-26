@@ -28,6 +28,11 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Local settings history (JSON). No daemon required.
+    Recovery {
+        #[command(subcommand)]
+        action: RecoveryAction,
+    },
     /// Toggle a shell surface or inhibitor.
     Toggle {
         #[command(subcommand)]
@@ -93,6 +98,22 @@ enum Command {
     },
     /// Request graceful daemon shutdown.
     Quit,
+}
+
+#[derive(Debug, Subcommand)]
+enum RecoveryAction {
+    /// List settings, revision and backups, newest first.
+    List,
+    /// Save a manual settings checkpoint.
+    Save,
+    /// Restore one supported setting after checking the current revision.
+    Restore {
+        key: String,
+        #[arg(long)]
+        snapshot: String,
+        #[arg(long)]
+        expect: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -227,6 +248,24 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         None => default_control_socket_path().map_err(|err| err.to_string()),
     };
     let (request, status_json) = match cli.command {
+        Command::Recovery { action } => {
+            use rusti_core::recovery::{Action, run};
+            let result = match &action {
+                RecoveryAction::List => run(Action::List),
+                RecoveryAction::Save => run(Action::Save),
+                RecoveryAction::Restore {
+                    snapshot,
+                    expect,
+                    key,
+                } => run(Action::Restore {
+                    snapshot,
+                    expect,
+                    key,
+                }),
+            }?;
+            println!("{result}");
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Widget {
             action: WidgetAction::Set { id, json },
         } => {

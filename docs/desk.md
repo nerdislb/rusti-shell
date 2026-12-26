@@ -41,6 +41,35 @@ Use argument arrays in integrations. The title is required, all three details ar
 
 To use another read-only agent, create a private `desk-task-agent.json` (mode 0600) in the Rusti configuration directory. Supply a JSON argument array starting with an absolute executable path, for example `["/opt/example/bin/brief", "--read-only"]`. No shell expansion occurs. Desk starts the command in the task folder for each turn. The command receives instructions and one JSON line with the title, project, note filename, text and recent dialogue on standard input. Return plain text on standard output within 120 seconds. Use only a trusted program. Custom commands control their own permissions, network access and retention.
 
+## Recovery
+
+Open **Recovery → Settings history** with `rusti-desk --recovery`. Use **Back up now** for a manual checkpoint. Choose a version to compare it with the current configuration. **Restore…** shows one change for confirmation. Desk requests a reload after saving. To undo, pick **Before restore** and restore that key again. A conflicting edit requires a refresh. Recovery needs a valid local `config.toml` and a matching `rustictl`. Use **Versions** separately to change the installed shell.
+
+The shell saves selected settings after a clean start and successful reload when they differ from the latest entry. The 32 most recent entries per configuration path share one limit, including manual and pre-restore backups. Private local history lives under `$XDG_STATE_HOME/rusti/recovery/` (normally `~/.local/state/rusti/recovery/`). A damaged history, an unsafe path or failure to write the undo copy blocks restoration. File checksums detect accidental changes. Keep an independent backup for disk loss.
+
+History covers the color profile, bar width and opacity, dock icon size, animation switch, duration and intensity, quick controls (including timer labels), fullscreen Quiet, battery warnings, threshold and power saving, indicator duration, volume and brightness steps and volume limit. Custom CSS, app rules, commands, projects, other files and activity history stay outside this set. To stop automatic backups while keeping manual and undo copies, add this section to `config.toml`:
+
+```toml
+[recovery]
+automatic = false
+```
+
+The following commands work without a running shell. Use a snapshot ID from `entries` and the top-level `revision` from the latest list. The last command writes one setting. Desk also requests a live reload when you use its Restore button.
+
+```sh
+rustictl recovery save
+rustictl recovery list
+rustictl recovery restore bar.width --snapshot "$snapshot_id" --expect "$revision"
+```
+
+### Saved sessions
+
+Open `rusti-desk --sessions` and choose **Save session**. Up to eight sessions fit in `desk-sessions.json` in the Rusti state directory (64 KiB total, up to 64 workspaces and 32 apps per workspace). Desk records workspace names or output and number, project references, installed app IDs and checksums. Names and IDs may be sensitive. **Forget…** removes an entry and leaves open windows alone. There is no background collection or automatic launch at login.
+
+Choose **Review…** and confirm one workspace at a time. Desk returns to an occupied project or starts its current, verified preset on an empty workspace. Other workspaces use the matching installed desktop entries. Unrecognized or ambiguous applications are skipped during capture. Apps already detected elsewhere stay in place. A missing output for a numbered workspace, conflicting name, changed app entry or edited project can block the action. Refresh and check the target before saving a replacement.
+
+This restores launch targets. Umbriel and each app determine final placement and startup behavior. Desk saves no window titles, document contents, unsaved edits, window positions, command lines or agent conversations. Apps can reopen their own documents.
+
 ## Rusti Spaces
 
 Open **Desk → Spaces** or select a named project in the launcher and press **Ctrl+I**. This only inspects the project. Use **Manage projects** to add a preset. The list also includes named projects from the launcher configuration. Unnamed shortcuts keep working in the launcher. Resolve duplicate workspace names before opening them from Spaces.

@@ -308,6 +308,22 @@ impl DaemonState {
         self.bars.first().map(|(monitor, _)| monitor.clone())
     }
 
+    fn checkpoint_settings(&self) {
+        if self.config_store.using_fallback()
+            || self.combined_last_error().is_some()
+            || !self.config_store.config().recovery.automatic
+        {
+            return;
+        }
+        let config = self.config_store.config().clone();
+        self.runtime.spawn_blocking(move || {
+            use rusti_core::recovery::{Action, run};
+            if let Err(reason) = run(Action::Automatic(&config)) {
+                tracing::warn!(reason, "Could not save settings history");
+            }
+        });
+    }
+
     fn refresh_projects(&mut self) {
         self.project_colors = self
             .launcher
@@ -1046,6 +1062,7 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
         _hold_guard: hold_guard,
     }));
 
+    state.borrow().checkpoint_settings();
     if let Some(monitor) = &state.borrow().project_monitor {
         let weak = Rc::downgrade(&state);
         let pending = Rc::new(std::cell::Cell::new(false));
@@ -1947,6 +1964,9 @@ fn spawn_reload(
             return;
         };
         let reload = state.borrow_mut().reload_all(index, catalog);
+        if reload.is_ok() {
+            state.borrow().checkpoint_settings();
+        }
         sync_wallpaper_rotation(&state);
         let response = match reload {
             Ok(Some((dir, theme))) => {

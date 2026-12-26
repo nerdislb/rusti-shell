@@ -41,6 +41,7 @@ pub enum ConfigError {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub recovery: crate::recovery::Preferences,
     pub control_center: crate::panel::Panel,
     pub appearance: AppearanceConfig,
     pub laptop: LaptopConfig,

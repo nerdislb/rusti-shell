@@ -4,6 +4,9 @@ See the [roadmap](ROADMAP.md) for planned work. Entries below describe changes a
 
 ## Unreleased
 
+- Add local history for 16 settings in Desk → Recovery. Compare saved values, restore one setting and keep an undo copy.
+- Save sessions on request and review each workspace before reopening a verified project or missing installed apps.
+
 - Queue notification actions in input order so turning Quiet off wins over a preceding timer. Refresh the Focus end time after waking.
 - Keep keyboard focus on a moved Control Center tile.
 - Hide project stripes on all outputs and in the launcher while two named workspaces have the same name. Refuse ambiguous project launches and restores.

@@ -1,6 +1,10 @@
 # rusti default configuration
 # Copy to ~/.config/rusti/config.toml or set RUSTI_CONFIG_DIR.
 
+# To disable automatic local settings history, uncomment both lines.
+# [recovery]
+# automatic = false
+
 # Fixed palette; wallpaper_accents below can override the accent.
 [appearance]
 profile = "custom" # theme.toml, or choose "mist", "ink", "sage", "ember"
