@@ -261,6 +261,23 @@ fn system_actions_are_explicitly_enumerated_and_exclude_unguarded_reboot_powerof
 }
 
 #[test]
+fn action_aliases_are_searchable_but_not_visible_in_the_action_list() {
+    let items = system_action_items();
+    for (alias, action) in [
+        ("fokusmodus", SystemAction::ToggleFocus),
+        ("nicht stören", SystemAction::ToggleDnd),
+        ("wachhalten", SystemAction::ToggleCaffeine),
+        ("kontrollzentrum", SystemAction::ToggleControlCenter),
+        ("übersicht", SystemAction::ToggleOverview),
+    ] {
+        let hits = model::matches(&items, alias);
+        let item = &items[*hits.first().expect("alias is searchable")];
+        assert!(item.target == Target::System(action));
+        assert!(!item.detail.contains(alias), "visible alias: {alias}");
+    }
+}
+
+#[test]
 fn cursor_stepping_wraps_for_arrows_and_clamps_for_page_navigation() {
     // Wrapping single-item navigation (Up/Down/Ctrl+N/Ctrl+P).
     assert_eq!(model::step_cursor(0, 0, 1, true), 0);

@@ -71,6 +71,21 @@ impl SystemAction {
         }
     }
 
+    fn description(self) -> &'static str {
+        match self {
+            Self::Lock => "Protect the current session",
+            Self::Suspend => "Put the computer to sleep",
+            Self::Logout => "Confirm to end the session",
+            Self::ToggleFocus => "Hide banners and previews",
+            Self::ToggleDnd => "Silence notification banners",
+            Self::ToggleCaffeine => "Prevent idle sleep",
+            Self::ToggleLidAwake => "Stay awake with lid closed",
+            Self::ToggleControlCenter => "Open quick settings",
+            Self::ToggleOverview => "View and move windows",
+            Self::Reload => "Reload settings and styles",
+        }
+    }
+
     #[must_use]
     pub const fn keywords(self) -> &'static str {
         match self {
@@ -112,7 +127,12 @@ pub fn system_action_items() -> Vec<Item> {
     SystemAction::all()
         .iter()
         .copied()
-        .map(|act| Item::new(act.label(), act.keywords(), act.icon(), Target::System(act)))
+        .map(|act| {
+            let mut item = Item::new(act.label(), act.keywords(), act.icon(), Target::System(act));
+            // Keep translated aliases searchable without showing them in the results.
+            item.detail = act.description().to_owned();
+            item
+        })
         .collect()
 }
 

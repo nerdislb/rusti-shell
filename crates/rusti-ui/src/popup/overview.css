@@ -161,6 +161,12 @@
     box-shadow: inset 0 0 0 1px @rusti_accent;
 }
 
+.rusti-calendar calendar header button {
+    color: @rusti_fg;
+}
+.rusti-calendar calendar header button:hover {
+    background-color: alpha(@rusti_fg, 0.12);
+}
 .rusti-calendar calendar label:selected {
     background: @rusti_accent;
     color: @rusti_bg;

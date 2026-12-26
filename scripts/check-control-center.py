@@ -703,6 +703,17 @@ scale = 1.0
             (work / 'finish-sync').touch()
             until(lambda: mask(frame()[0], (232, 131, 81)).getbbox(), "sync failure visible")
             require(count_rows() == 3, "failed sync lost snapshot")
+        # The GTK default can draw a dark arrow on a dark calendar. Check
+        # the glyph inside the marked button, away from borders and labels.
+        def themed_arrow():
+            image = frame()[0]
+            box = marker_box(image, (55, 202, 165))
+            if not box:
+                return False
+            x, y = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
+            arrow = image.crop((x - 6, y - 6, x + 6, y + 6))
+            return mask(arrow, (230, 232, 238)).histogram()[255] >= 3
+        until(themed_arrow, "calendar navigation uses theme foreground")
         select_calendar((55, 202, 165))  # next year, including near midnight
         def themed_day():
             crop = frame()[0]

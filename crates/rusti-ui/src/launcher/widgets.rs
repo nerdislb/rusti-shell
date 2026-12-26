@@ -13,7 +13,7 @@ use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
 use rusti_core::control::LauncherMode;
 
 pub(super) const NAMES: [&str; MODES.len()] = [
-    "Alle",
+    "All",
     "Windows",
     "Clipboard",
     "Wallpaper",
@@ -130,14 +130,14 @@ impl Row {
         if combined {
             let kind = match item.target {
                 Target::App(..) => "App",
-                Target::Project { .. } => "Projekt",
-                Target::Window(_) => "Fenster",
-                Target::File(_) if item.icon == "folder-symbolic" => "Ordner",
-                Target::File(_) => "Datei",
-                Target::Note { .. } => "Notiz",
+                Target::Project { .. } => "Project",
+                Target::Window(_) => "Window",
+                Target::File(_) if item.icon == "folder-symbolic" => "Folder",
+                Target::File(_) => "File",
+                Target::Note { .. } => "Note",
                 Target::Agent(_) => "Agent",
-                Target::System(_) => "Aktion",
-                Target::CopyText(_) => "Rechner",
+                Target::System(_) => "Action",
+                Target::CopyText(_) => "Calculator",
                 _ => "",
             };
             let detail = !split
@@ -156,7 +156,7 @@ impl Row {
                 self.detail.set_label(kind);
             }
         } else if matches!(item.target, Target::Project { .. }) {
-            self.detail.set_label("Projekt");
+            self.detail.set_label("Project");
         } else {
             self.detail.set_label(&item.detail);
         }
@@ -365,8 +365,8 @@ impl Widgets {
             }
             hints
         };
-        let hints = key_hints([("↑ ↓", "Auswahl"), ("Tab", "Quelle")]);
-        let file_hints = key_hints([("Ctrl C", "Pfad kopieren"), ("Ctrl ↵", "Ordner")]);
+        let hints = key_hints([("↑ ↓", "Select"), ("Tab", "Source")]);
+        let file_hints = key_hints([("Ctrl C", "Copy path"), ("Ctrl ↵", "Folder")]);
         let clip_button = |title: &str, hint: &str| {
             let b = Button::with_label(title);
             b.set_focusable(false);
@@ -459,7 +459,9 @@ impl Widgets {
     }
 
     pub fn app_scope(&self, only: bool) {
-        self.tabs[0].1.set_label(if only { "Apps" } else { "Alle" });
+        let name = if only { "Apps" } else { NAMES[0] };
+        self.tabs[0].1.set_label(name);
+        self.tabs[0].0.set_tooltip_text(Some(name));
         access::label(&self.tabs[0].0, if only { "Apps" } else { "All sources" });
         access::label(
             &self.entry,
@@ -470,9 +472,9 @@ impl Widgets {
             },
         );
         self.entry.set_placeholder_text(Some(if only {
-            "Apps suchen …"
+            "Search apps…"
         } else {
-            "Apps, Fenster, Projekte und Dateien suchen …"
+            "Search apps, windows, projects and files…"
         }));
     }
 
@@ -520,8 +522,6 @@ impl Widgets {
         } else if wallpaper && favorites_only {
             self.entry
                 .set_placeholder_text(Some("Search favorite wallpapers…"));
-        } else if MODES[i] == LauncherMode::Projects {
-            self.entry.set_placeholder_text(Some("Projekte suchen …"));
         } else if MODES[i] == LauncherMode::Calc {
             self.entry
                 .set_placeholder_text(Some("Calculate or convert (e.g. 12*4, 10 km to mi)…"));

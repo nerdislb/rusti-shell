@@ -851,11 +851,11 @@ impl Palette {
         );
         self.combined.replace(rows);
         self.message.set(if self.waiting.get() > 0 {
-            "Suche läuft …"
+            "Searching…"
         } else if self.partial.get() {
-            "Keine Treffer in den verfügbaren Quellen"
+            "No results in the available sources"
         } else {
-            "Keine Treffer"
+            "No results"
         });
         self.filter(keep.as_ref());
     }
@@ -870,7 +870,7 @@ impl Palette {
         self.partial.set(false);
         self.waiting.set(0);
         if !self.is_combined() {
-            self.message.set("Keine Treffer");
+            self.message.set("No results");
             self.filter(None);
             return;
         }
@@ -1345,12 +1345,12 @@ impl Palette {
         self.ui.open.set_sensitive(!hits.is_empty());
         if matches!(self.mode.get(), Mode::Projects | Mode::Apps) {
             self.ui.action.set_text(match self.selected() {
-                Some(Target::Project { .. } | Target::Note { .. } | Target::File(_)) => "Öffnen",
-                Some(Target::Agent(_)) => "Anzeigen",
-                Some(Target::Window(_)) => "Wechseln",
-                Some(Target::System(_)) => "Ausführen",
-                Some(Target::CopyText(_)) => "Kopieren",
-                _ => "Starten",
+                Some(Target::Project { .. } | Target::Note { .. } | Target::File(_)) => "Open",
+                Some(Target::Agent(_)) => "Show",
+                Some(Target::Window(_)) => "Focus",
+                Some(Target::System(_)) => "Run",
+                Some(Target::CopyText(_)) => "Copy",
+                _ => "Launch",
             });
             self.ui
                 .file_shortcuts(matches!(self.selected(), Some(Target::File(_))));
@@ -1427,12 +1427,12 @@ impl Palette {
                 ) && let Some(&idx) = hits.get(cursor)
                     && self.items(|rows| search::corrected(&self.ui.entry.text(), &rows[idx]))
                 {
-                    status.push_str(" · Ähnlicher Treffer");
+                    status.push_str(" · Close match");
                 }
                 if self.is_combined() && self.waiting.get() > 0 {
-                    status.push_str(" · Suche läuft …");
+                    status.push_str(" · Searching…");
                 } else if self.partial.get() {
-                    status.push_str(" · unvollständig");
+                    status.push_str(" · Partial results");
                 }
                 let dir = &self.active.borrow().wallpaper_dir;
                 let has_dir = self.mode.get() == Mode::Wallpaper
@@ -1529,9 +1529,9 @@ impl Palette {
             f[2].set_visible(false);
             f[2].set_text("");
             f[3].set_text(&format!(
-                "Arbeitsbereich  ·  {}",
+                "Workspace  ·  {}",
                 if workspace.is_empty() {
-                    "Aktuell"
+                    "Current"
                 } else {
                     &workspace
                 }
@@ -1540,9 +1540,9 @@ impl Palette {
             self.update_project_count();
             let n = apps.len() + 1;
             f[5].set_text(&format!(
-                "{} {} konfiguriert",
+                "{} {} configured",
                 n,
-                if n == 1 { "App" } else { "Apps" }
+                if n == 1 { "app" } else { "apps" }
             ));
             if !dir.is_empty() {
                 self.work(

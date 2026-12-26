@@ -4,6 +4,7 @@ See the [roadmap](ROADMAP.md) for planned work. Entries below describe changes a
 
 ## Unreleased
 
+- Make month and year arrows visible in dark calendars. Use English throughout the launcher and keep German search aliases for system actions.
 - Keep private banners and calendar titles hidden if screen sharing was detected and its status source fails. Wait for the focused output before showing a banner.
 - Fix Spaces with linked agents. Protect changed project definitions and keep unrelated workspaces usable when names collide.
 - Reuse the original snooze time after a failed write. Check ambiguous running apps on resume and allow immediate retries after a rejected launch.
