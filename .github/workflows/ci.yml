@@ -37,6 +37,11 @@ jobs:
         run: /usr/bin/python3 -I scripts/check-ai-usage.py
       - name: Offline install and rollback checks
         run: /usr/bin/python3 -I scripts/check-install-rollback.py
+      - name: Offline Desk, release selection and update fixtures
+        run: |
+          /usr/bin/python3 -I scripts/check-desk.py
+          /usr/bin/python3 -I scripts/check-local-versions.py
+          /usr/bin/python3 -I scripts/check-updates.py
       - name: Session fixtures (no compositor)
         run: /usr/bin/python3 -I scripts/check-m4-session.py --fixtures-only
       - name: OSD rapid-input fixtures (no compositor)

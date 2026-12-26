@@ -142,6 +142,8 @@ mod tests {
             "'wifi','wifi'",
             "'logout'",
             "{timer='focus', label='A', minutes=0}",
+            "{timer='quiet', label='A', minutes=-1}",
+            "{timer='caffeine', label='A', minutes=65536}",
             "{timer='quiet', label='A', minutes=1441}",
             "{timer='focus', label=' ', minutes=15}",
             "{timer='quiet', label='A', minutes=30, command='foo'}",

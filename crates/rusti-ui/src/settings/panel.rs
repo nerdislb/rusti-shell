@@ -27,7 +27,11 @@ fn encode(value: &impl Serialize) -> Value {
 }
 
 impl Editor {
-    fn edit(self: &Rc<Self>, change: impl FnOnce(&mut Vec<Tile>)) -> bool {
+    fn edit(
+        self: &Rc<Self>,
+        focus: Option<(usize, &str)>,
+        change: impl FnOnce(&mut Vec<Tile>),
+    ) -> bool {
         let mut next = self.model.borrow().clone();
         change(&mut next.tiles);
         if let Err(message) = next.validate() {
@@ -41,11 +45,11 @@ impl Editor {
             (next != self.initial).then(|| encode(&next.tiles)),
         );
         self.model.replace(next);
-        self.draw();
+        self.draw(focus);
         true
     }
 
-    fn draw(self: &Rc<Self>) {
+    fn draw(self: &Rc<Self>, focus: Option<(usize, &str)>) {
         let Some(list) = self.list.upgrade() else {
             return;
         };
@@ -64,7 +68,7 @@ impl Editor {
         reset.set_sensitive(*model != Panel::default());
         let this = self.clone();
         reset.connect_clicked(move |_| {
-            this.edit(|v| *v = Panel::default().tiles);
+            this.edit(None, |v| *v = Panel::default().tiles);
         });
         header.append(&reset);
         list.append(&header);
@@ -80,6 +84,7 @@ impl Editor {
             title.set_lines(2);
             title.set_tooltip_text(Some(&name));
             row.append(&title);
+            list.append(&row);
             for (op, icon, enabled) in [
                 ("Up", "go-up-symbolic", i > 0),
                 ("Down", "go-down-symbolic", i + 1 < count),
@@ -95,7 +100,15 @@ impl Editor {
                     if !b.is_sensitive() || b.root().is_none() {
                         return;
                     }
-                    this.edit(|v| match op {
+                    // Redrawing removes the focused GTK button. Follow the
+                    // same tile, reversing direction only at the two ends.
+                    let focus = match op {
+                        "Up" => Some((i - 1, if i == 1 { "Down" } else { "Up" })),
+                        "Down" => Some((i + 1, if i + 2 == count { "Up" } else { "Down" })),
+                        _ if count > 1 => Some((i.min(count - 2), "Remove")),
+                        _ => None,
+                    };
+                    this.edit(focus, |v| match op {
                         "Up" => v.swap(i, i - 1),
                         "Down" => v.swap(i, i + 1),
                         _ => {
@@ -104,8 +117,10 @@ impl Editor {
                     });
                 });
                 row.append(&b);
+                if focus == Some((i, op)) {
+                    b.grab_focus();
+                }
             }
-            list.append(&row);
         }
         let available: Vec<_> = tiles::CONTROLS
             .iter()
@@ -124,7 +139,7 @@ impl Editor {
                 b.set_sensitive(count < MAX_TILES);
                 let this = self.clone();
                 b.connect_clicked(move |_| {
-                    this.edit(|v| v.push(Tile::Builtin(key)));
+                    this.edit(None, |v| v.push(Tile::Builtin(key)));
                 });
                 row.append(&b);
             }
@@ -175,7 +190,7 @@ fn timers(parent: &Row, editor: Rc<Editor>) {
             label: entry.text().trim().to_owned(),
             minutes: minutes.value_as_int() as u16,
         };
-        if editor.edit(|v| v.push(Tile::Timer(t))) {
+        if editor.edit(None, |v| v.push(Tile::Timer(t))) {
             entry.set_text("");
             editor.message.set_text("Timer added. Apply to save.");
         }
@@ -263,7 +278,7 @@ pub(super) fn populate(form: &Row, c: &Config, draft: &Draft) {
         message: text("", "cc-toggle-sub"),
     });
     panel.append(&list);
-    editor.draw();
+    editor.draw(None);
     timers(&panel, editor);
     form.append(&panel);
     let colors = Row::new(Vertical, 6);

@@ -35,6 +35,7 @@ use rusti_umbriel::{UmbrielClient, Window};
 use sources::{AcceptOutcome, SearchCoordinator, SystemAction};
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeSet,
     path::PathBuf,
     rc::{Rc, Weak},
     sync::{
@@ -76,6 +77,7 @@ pub(crate) struct Launcher {
     ui_action_tx: async_channel::Sender<UiAction>,
     on_wallpaper_start: StartHook,
     agents: Rc<RefCell<agents::Source>>,
+    conflicts: Rc<RefCell<BTreeSet<String>>>,
 }
 impl Launcher {
     pub fn new(
@@ -107,6 +109,7 @@ impl Launcher {
             ui_action_tx,
             on_wallpaper_start: Rc::default(),
             agents: Rc::default(),
+            conflicts: Rc::default(),
         }
     }
     pub fn set_agents(&self, config: &AgentsConfig, list: &Arc<AgentList>) {
@@ -150,6 +153,19 @@ impl Launcher {
             p.close()
         }
     }
+    pub fn sync_workspaces(&self, conflicts: &BTreeSet<String>) {
+        if *self.conflicts.borrow() == *conflicts {
+            return;
+        }
+        self.conflicts.borrow_mut().clone_from(conflicts);
+        let current = self.slot.borrow().clone();
+        if let Some(p) = current
+            && matches!(p.mode.get(), Mode::Apps | Mode::Projects)
+        {
+            p.render();
+        }
+    }
+
     pub fn refresh(&self, index: &DesktopIndex, windows: &[Window]) {
         let p = self.slot.borrow().clone();
         if let Some(p) = p {
@@ -254,6 +270,7 @@ impl Launcher {
             windows: RefCell::new(WindowSource(windows, index).items()),
             emoji,
             projects: RefCell::default(),
+            conflicts: self.conflicts.clone(),
             actions,
             slow: RefCell::default(),
             mode: Cell::new(mode),
@@ -332,6 +349,7 @@ struct Palette {
     windows: RefCell<Vec<Item>>,
     emoji: Vec<Item>,
     projects: RefCell<Vec<Item>>,
+    conflicts: Rc<RefCell<BTreeSet<String>>>,
     actions: Vec<Item>,
     slow: RefCell<Vec<Item>>,
     mode: Cell<Mode>,
@@ -1391,6 +1409,7 @@ impl Palette {
         }
         self.ui.text.set_label("");
         let projects = self.projects.borrow();
+        let conflicts = self.conflicts.borrow();
         colors::apply(&self.ui.preview, None);
         let preview_payload = self.items(|items| {
             for (i, row) in self.ui.rows.iter().enumerate() {
@@ -1398,7 +1417,9 @@ impl Palette {
                 let item = hits.get(idx).map(|&j| &items[j]);
                 colors::apply(
                     &row.button,
-                    item.and_then(|it| colors::project(&self.config, &projects, &it.target)),
+                    item.and_then(|it| {
+                        colors::project(&self.config, &projects, &it.target, &conflicts)
+                    }),
                 );
                 row.update(item, idx == cursor, split, self.is_combined());
             }
@@ -1408,7 +1429,7 @@ impl Palette {
             let item = &items[hits[cursor]];
             colors::apply(
                 &self.ui.preview,
-                colors::project(&self.config, &projects, &item.target),
+                colors::project(&self.config, &projects, &item.target, &conflicts),
             );
             let label = if matches!(&item.target, Target::Note { .. }) && !item.detail.is_empty() {
                 format!("{}\n\n{}", item.name, item.detail)
@@ -1422,6 +1443,7 @@ impl Palette {
             Some((label, wallpaper_path))
         });
         drop(projects);
+        drop(conflicts);
         drop(hits);
         if let Some(Target::Project {
             path,

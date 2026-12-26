@@ -345,7 +345,9 @@ entries, run `rustictl reload` to refresh the index.
 - Click **Quiet mode** or **Caffeine** to toggle. Right-click (or focus and press Menu or
   Shift+F10) to enable for 15, 30, 60 or 120 minutes, or until turned off. The
   end time survives closing the panel. Restarting Rusti clears it. Timers
-  measure awake time. Another toggle cancels the timer. Automatic laptop
+  measure awake time. Time asleep does not count towards the duration.
+  After waking, the end time shown in the panel moves accordingly.
+  Another toggle cancels the timer. Automatic laptop
   profiles can replace Caffeine. Fullscreen DND can still apply when manual DND expires.
 - **Lock**, **Sleep**, **Log Out**, **Restart** and **Power Off** are under
   **Session and devices**. For the last three, click the same button again after half a
@@ -359,7 +361,10 @@ Choose the pencil next to Focus. Use the arrows to reorder tiles, the minus
 button to hide a tile and **Add a control** to bring it back. The default
 layout still pairs Caffeine and Lid Awake. **Restore defaults** resets the
 tile list, including any custom timers. Back discards the draft. **Apply**
-saves both tabs and updates the panel without a restart.
+saves both tabs and updates the panel without a restart. Press Tab to
+reach a move arrow and Space to move the same tile repeatedly. If another
+editor changes the file, the panel keeps the draft visible and refuses to
+overwrite the file. Go back and reopen the editor to load the new version.
 
 For a personal shortcut, enter a name under **New timer**, choose Focus,
 Quiet or Caffeine and a duration of 1–1440 minutes, then select **Add**
@@ -389,7 +394,9 @@ Studio = "mint"
 
 **Project colors** uses the exact workspace name of a project from
 `[[launcher.projects]]` or Rusti Desk. Blank, numeric and ambiguous names
-receive no stripe. **Auto** assigns a stable color derived from the name.
+receive no stripe. Rusti considers all monitors. If two live workspaces
+share a project name, opening that project or restoring one of its apps
+by name is blocked until the conflict is resolved. **Auto** assigns a stable color derived from the name.
 Choose lavender, sky, mint, amber, rose or coral to override it, or **Off**
 to hide it. Workspace alerts take priority. After editing Desk projects,
 reopen the launcher and run `rustictl reload` to refresh bar assignments.

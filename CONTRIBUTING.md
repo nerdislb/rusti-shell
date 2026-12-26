@@ -11,7 +11,7 @@ Pick an item from the [roadmap](ROADMAP.md) and check the linked [issues](https:
 
 ## Run the headless checks
 
-Use the [build requirements](README.md#build-and-install-from-source) plus rustfmt, Clippy, `dbus-daemon`, Python 3.11+ with PyGObject and GTK4 introspection, Bash, coreutils, `jq`, `flock`, `busctl` and `desktop-file-validate`. The [CI workflow](.github/workflows/ci.yml) lists the exact runner packages and Rust toolchain.
+Use the [build requirements](README.md#build-and-install-from-source) plus Git with `worktree add --orphan`, rustfmt, Clippy, `dbus-daemon`, Python 3.11+ with PyGObject and GTK4 introspection, Bash, coreutils, `jq`, `flock`, `busctl` and `desktop-file-validate`. The [CI workflow](.github/workflows/ci.yml) lists the exact runner packages and Rust toolchain.
 
 From the repository root, run these checks in a subshell so isolation settings do not leak into your terminal:
 
@@ -22,6 +22,10 @@ From the repository root, run these checks in a subshell so isolation settings d
   export DBUS_SESSION_BUS_ADDRESS=disabled: DBUS_SYSTEM_BUS_ADDRESS=disabled:
   cargo fmt --all -- --check
   /usr/bin/python3 -I scripts/check-ai-usage.py
+  /usr/bin/python3 -I scripts/check-install-rollback.py
+  /usr/bin/python3 -I scripts/check-desk.py
+  /usr/bin/python3 -I scripts/check-local-versions.py
+  /usr/bin/python3 -I scripts/check-updates.py
   /usr/bin/python3 -I scripts/check-m4-session.py --fixtures-only
   /usr/bin/python3 -I scripts/check-osd-rapid.py --fixtures-only
   /usr/bin/python3 -I scripts/check-popup-blur.py --fixtures-only

@@ -172,12 +172,15 @@ impl DaemonState {
         command: NotificationCommand,
         mut reply: oneshot::Sender<ControlResponse>,
     ) {
-        let client = self.notification_client.clone();
+        if reply.is_closed() {
+            return;
+        }
+        let pending = self.notification_client.command(command);
         self.runtime.spawn(async move {
             let response = tokio::select! {
                 biased;
                 _ = reply.closed() => return,
-                result = tokio::time::timeout(Duration::from_secs(4),client.command(command)) => match result {
+                result = tokio::time::timeout(Duration::from_secs(4),pending) => match result {
                     Ok(Ok(())) => ControlResponse::Ok,
                     Ok(Err(message)) => ControlResponse::Err(message),
                     Err(_) => ControlResponse::Err("notification command timed out".into()),
@@ -384,6 +387,10 @@ impl DaemonState {
                 .profile_awake
                 .send_if_modified(|old| std::mem::replace(old, awake) != awake);
         }
+        self.sync_focus_display();
+    }
+
+    fn sync_focus_display(&self) {
         self.control_center.sync_focus(
             self.profiles.focus,
             self.profiles.deadline,
@@ -446,10 +453,10 @@ impl DaemonState {
     }
 
     fn send_notification(&self, command: NotificationCommand) {
-        let client = self.notification_client.clone();
+        let pending = self.notification_client.command(command);
         self.runtime.spawn(async move {
             if !matches!(
-                tokio::time::timeout(Duration::from_secs(4), client.command(command)).await,
+                tokio::time::timeout(Duration::from_secs(4), pending).await,
                 Ok(Ok(()))
             ) {
                 tracing::debug!("notification action unavailable");
@@ -486,11 +493,7 @@ impl DaemonState {
         self.control_center
             .toggle(monitor.as_ref(), &self.services, max_vol);
         if opening {
-            self.control_center.sync_focus(
-                self.profiles.focus,
-                self.profiles.deadline,
-                self.profiles.effects.count,
-            );
+            self.sync_focus_display();
             self.control_center.set_laptop_mode(self.laptop_mode);
             let _ = self.send_service_command(ServiceCommand::RefreshChargeLimit);
         }
@@ -1348,6 +1351,9 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                     UmbrielEvent::Windows(_) | UmbrielEvent::Workspaces(_)
                 );
                 st.compositor.apply_event(event);
+                if dock_relevant && !windows {
+                    st.launcher.sync_workspaces(st.compositor.ambiguous_names());
+                }
                 if dock_relevant {
                     st.sync_profiles();
                 }
@@ -1399,6 +1405,7 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                 reschedule_clock_tick(Rc::clone(&state_for_services));
                 let st = state_for_services.borrow();
                 // Reproject monotonic timers to local end times after suspend.
+                st.sync_focus_display();
                 st.control_center.update_services(
                     &st.services,
                     st.config_store.config().services.max_volume_percent,

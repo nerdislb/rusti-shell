@@ -255,26 +255,25 @@ async fn launch(
     let switch = UmbrielAction::WorkspaceOpen {
         name: workspace.clone(),
     };
-    if !workspace.is_empty() && !restore_one {
-        // Ask now: the event snapshot can lag behind a window that has just been opened or closed.
+    if !workspace.is_empty() {
+        // Recheck all outputs, including when restoring just one application.
         let current = client
             .workspaces()
             .await
             .map_err(|_| "Compositor unavailable")?;
+        let existing = unique_workspace(&current, &workspace)?;
         let opening = recent().contains(&workspace, Instant::now());
-        let mut in_use = occupied(&current, &workspace);
+        let mut in_use = existing.is_some_and(|ws| ws.window_count > 0);
         // Inspecting a project from its own empty workspace maps Desk there.
         // On inconsistent snapshots or IPC errors prefer avoiding duplicate launches.
-        if in_use
+        if !restore_one
             && !opening
-            && let Some(ws) = current
-                .iter()
-                .find(|ws| ws.named && ws.name == workspace && ws.window_count == 1)
+            && let Some(ws) = existing.filter(|ws| ws.window_count == 1)
             && let Ok(windows) = client.windows().await
         {
             in_use = !desk_only(ws, &windows);
         }
-        if in_use || opening {
+        if !restore_one && (in_use || opening) {
             if let Some(check) = check {
                 check.recheck(workspace.clone()).await?;
             }
@@ -322,10 +321,13 @@ async fn launch(
 }
 
 /// Unnamed workspaces carry their position as name, so `"2"` must not match the second one.
-fn occupied(workspaces: &[Workspace], name: &str) -> bool {
-    workspaces
-        .iter()
-        .any(|ws| ws.named && ws.name == name && ws.window_count > 0)
+fn unique_workspace<'a>(workspaces: &'a [Workspace], name: &str) -> Result<Option<&'a Workspace>> {
+    let mut matching = workspaces.iter().filter(|ws| ws.named && ws.name == name);
+    let first = matching.next();
+    if matching.next().is_some() {
+        return Err(CHANGED);
+    }
+    Ok(first)
 }
 
 fn desk_only(ws: &Workspace, windows: &[Window]) -> bool {
@@ -382,10 +384,39 @@ mod tests {
             ws("rusti", true, 1),
             ws("empty", true, 0),
         ];
-        assert!(occupied(&all, "rusti"));
+        let occupied = |name| {
+            unique_workspace(&all, name)
+                .expect("unique")
+                .is_some_and(|ws| ws.window_count > 0)
+        };
+        assert!(occupied("rusti"));
         for name in ["2", "empty", "Rusti", "missing"] {
-            assert!(!occupied(&all, name), "{name}");
+            assert!(!occupied(name), "{name}");
         }
+    }
+
+    #[test]
+    fn ambiguous_live_workspace_cannot_switch_or_launch() {
+        let mut a = Workspace {
+            id: "1".into(),
+            name: "Docs".into(),
+            named: true,
+            output: "DP-1".into(),
+            window_count: 1,
+            ..Workspace::default()
+        };
+        let b = Workspace {
+            id: "2".into(),
+            output: "DP-2".into(),
+            window_count: 0,
+            ..a.clone()
+        };
+        assert_eq!(
+            unique_workspace(&[a.clone(), b.clone()], "Docs"),
+            Err(CHANGED)
+        );
+        a.name = "docs".into();
+        assert_eq!(unique_workspace(&[a, b.clone()], "Docs"), Ok(Some(&b)));
     }
 
     #[test]

@@ -122,6 +122,8 @@ pub struct WorkspaceView {
     pub id: String,
     pub index: u32,
     pub name: String,
+    /// A remote output can invalidate the project identity without changing this row.
+    pub unique_name: bool,
     pub label: String,
     pub output: String,
     pub active: bool,
@@ -170,6 +172,7 @@ pub fn project_workspaces(state: &CompositorState, output: &str) -> Vec<Workspac
                 id: ws.id.clone(),
                 index: ws.index,
                 name: ws.name.clone(),
+                unique_name: ws.named && !state.ambiguous_names().contains(&ws.name),
                 label,
                 output: ws.output.clone(),
                 active: ws.active,

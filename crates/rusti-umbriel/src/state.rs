@@ -1,6 +1,7 @@
 //! Full-snapshot compositor state derived from Umbriel IPC events.
 
 use crate::protocol::{Output, Overview, UmbrielEvent, Window, Workspace};
+use std::collections::BTreeSet;
 
 /// In-memory snapshot of the compositor state maintained from Umbriel's event stream.
 ///
@@ -8,6 +9,7 @@ use crate::protocol::{Output, Overview, UmbrielEvent, Window, Workspace};
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CompositorState {
     workspaces: Vec<Workspace>,
+    ambiguous_names: BTreeSet<String>,
     windows: Vec<Window>,
     outputs: Vec<Output>,
     overview: Overview,
@@ -23,7 +25,16 @@ impl CompositorState {
     /// Applies an [`UmbrielEvent`] by replacing the matching snapshot family in full.
     pub fn apply_event(&mut self, event: UmbrielEvent) {
         match event {
-            UmbrielEvent::Workspaces(workspaces) => self.workspaces = workspaces,
+            UmbrielEvent::Workspaces(workspaces) => {
+                self.ambiguous_names.clear();
+                let mut seen = BTreeSet::new();
+                for ws in workspaces.iter().filter(|w| w.named) {
+                    if !seen.insert(ws.name.as_str()) {
+                        self.ambiguous_names.insert(ws.name.clone());
+                    }
+                }
+                self.workspaces = workspaces;
+            }
             UmbrielEvent::Windows(windows) => self.windows = windows,
             UmbrielEvent::Outputs(outputs) => self.outputs = outputs,
             UmbrielEvent::Overview(overview) => self.overview = overview,
@@ -35,6 +46,12 @@ impl CompositorState {
     #[must_use]
     pub fn workspaces(&self) -> &[Workspace] {
         &self.workspaces
+    }
+
+    /// Named workspaces that cannot identify a unique project across all outputs.
+    #[must_use]
+    pub fn ambiguous_names(&self) -> &BTreeSet<String> {
+        &self.ambiguous_names
     }
 
     /// Returns all windows from the latest snapshot.

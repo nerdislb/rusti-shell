@@ -164,6 +164,37 @@ fn workspace_preview_is_bounded_and_does_not_replace_the_window_count() {
 }
 
 #[test]
+fn remote_duplicate_invalidates_local_workspace_color_without_changing_label() {
+    let mut state = CompositorState::new();
+    let mut local = make_workspace("a", 1, "eDP-1", true);
+    local.named = true;
+    local.name = "Docs".into();
+    local.urgent = true;
+    let mut remote = make_workspace("b", 1, "DP-1", false);
+    remote.named = true;
+    remote.name = "docs".into();
+    state.apply_event(UmbrielEvent::Workspaces(vec![
+        local.clone(),
+        remote.clone(),
+    ]));
+    let original = project_workspaces(&state, "eDP-1");
+    remote.name = "Docs".into();
+    state.apply_event(UmbrielEvent::Workspaces(vec![local.clone(), remote]));
+    let conflict = project_workspaces(&state, "eDP-1");
+    assert_ne!(
+        conflict, original,
+        "a conflict must invalidate the bar cache"
+    );
+    assert!(original[0].unique_name);
+    assert!(!conflict[0].unique_name);
+    assert!(!project_workspaces(&state, "DP-1")[0].unique_name);
+    assert_eq!(conflict[0].label, "Docs");
+    assert!(conflict[0].active && conflict[0].urgent);
+    state.apply_event(UmbrielEvent::Workspaces(vec![local]));
+    assert_eq!(project_workspaces(&state, "eDP-1"), original);
+}
+
+#[test]
 fn test_project_workspaces_filters_by_output_and_sorts_by_index() {
     let mut state = CompositorState::new();
 

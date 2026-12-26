@@ -2,7 +2,7 @@
 use super::{Item, LauncherConfig, Target, workspace};
 use gtk4::prelude::*;
 use rusti_core::panel::ProjectColor::{self, *};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const PALETTE: &[(ProjectColor, &str, &str, &str)] = &[
     (Lavender, "Lavender", "#b79bff", "project-Lavender"),
@@ -52,8 +52,10 @@ pub(super) fn project(
     config: &LauncherConfig,
     rows: &[Item],
     target: &Target,
+    conflicts: &BTreeSet<String>,
 ) -> Option<ProjectColor> {
     if let Target::Project { workspace, .. } = target
+        && !conflicts.contains(workspace)
         && !workspace.chars().all(|ch| ch.is_ascii_digit())
         && workspace::unique_project(rows, workspace).is_some()
     {
@@ -101,13 +103,16 @@ mod tests {
         )
         .expect("project");
         let mut rows = super::super::sources::project_items(&c.projects);
-        assert_eq!(project(&c, &rows, &rows[0].target), Some(Mint));
+        let mut conflicts = BTreeSet::from(["app".to_string()]);
+        assert_eq!(project(&c, &rows, &rows[0].target, &conflicts), Some(Mint));
+        conflicts.insert("App".into());
+        assert_eq!(project(&c, &rows, &rows[0].target, &conflicts), None);
         assert_eq!(resolve(&c, "Other"), Off);
         assert_eq!(resolve(&c, "app"), Rose);
         assert_ne!(resolve(&c, "Unknown"), Auto);
         rows.push(rows[0].clone());
         assert_eq!(named(&rows).count(), 0);
-        assert_eq!(project(&c, &rows, &rows[0].target), None);
+        assert_eq!(project(&c, &rows, &rows[0].target, &BTreeSet::new()), None);
         for id in ["", "12"] {
             if let Target::Project { workspace, .. } = &mut rows[0].target {
                 *workspace = id.to_owned();

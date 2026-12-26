@@ -842,10 +842,23 @@ scale = 1.0
     require(config.read_bytes() == before_panel, "Back committed quick controls")
     page("overview", "customize-link")
     page("customize-page", "tile-down-0")
+    changed = before_panel + b"\n# External panel edit\n"
+    config.write_bytes(changed)
+    page("customize-page", "apply")
+    until(lambda: "conflict" in frame()[1], "visible panel conflict")
+    require(config.read_bytes() == changed, "panel overwrote an external edit")
+    page("customize-page", "back")
+    config.write_bytes(before_panel)
+    page("overview", "customize-link")
+    page("customize-page", "tile-down-0")
+    # The moved row must keep keyboard focus even though its buttons were rebuilt.
+    time.sleep(.35)
+    with keyboard(work, env, compositor, run) as key:
+        key(57)  # Space moves Wi-Fi down once more.
     page("customize-page", "apply")
     def saved_controls():
         return tomllib.loads(config.read_text()).get("control_center", {}).get("tiles", [])
-    until(lambda: saved_controls()[:2] == ["bluetooth", "wifi"], "saved tile order")
+    until(lambda: saved_controls()[:3] == ["bluetooth", "quiet", "wifi"], "saved tile order")
     page("customize-page", "back")
     toggle(False)
     toggle(True)

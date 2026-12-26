@@ -1750,7 +1750,12 @@ impl BarWindow {
                     label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
                     label.set_max_width_chars(2);
                 }
-                crate::launcher::colors::apply(&button, self.project_colors.get(&ws.name).copied());
+                if ws.unique_name {
+                    crate::launcher::colors::apply(
+                        &button,
+                        self.project_colors.get(&ws.name).copied(),
+                    );
+                }
                 update_workspace(&button, ws);
                 let previews = self.workspace_icons.clone();
                 let id = ws.id.clone();
@@ -2096,6 +2101,7 @@ fn same_workspace_buttons(old: &[WorkspaceView], new: &[WorkspaceView]) -> bool 
                 && a.index == b.index
                 && a.label == b.label
                 && a.name == b.name
+                && a.unique_name == b.unique_name
         })
 }
 
@@ -2244,6 +2250,7 @@ mod tests {
             id: "ws-1".into(),
             index: 1,
             name: "One".into(),
+            unique_name: true,
             label: "One".into(),
             output: "DP-1".into(),
             active: false,
@@ -2263,6 +2270,13 @@ mod tests {
             ..ws.clone()
         };
         assert!(same_workspace_buttons(old, &[next]));
+        assert!(!same_workspace_buttons(
+            old,
+            &[WorkspaceView {
+                unique_name: false,
+                ..ws.clone()
+            }]
+        ));
         assert!(!same_workspace_buttons(old, &[]));
         for changed in [
             WorkspaceView {

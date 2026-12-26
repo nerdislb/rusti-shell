@@ -137,14 +137,22 @@ impl NotificationClient {
         });
     }
 
-    /// Runs `cmd` on the notification actor. Never claims success if the inbox is full or closed.
-    pub async fn command(&self, cmd: NotificationCommand) -> Result<(), String> {
+    /// Queue synchronously in caller order. Only waiting for the acknowledgement
+    /// may move to another worker. A dropped receiver cancels unprocessed work.
+    pub fn command(
+        &self,
+        cmd: NotificationCommand,
+    ) -> impl Future<Output = Result<(), String>> + Send + 'static {
         let (reply, rx) = oneshot::channel();
-        self.tx
+        let queued = self
+            .tx
             .try_send(NotificationWork::Command { cmd, reply })
-            .map_err(inbox_send_error)?;
-        rx.await
-            .map_err(|_| "notifications unavailable".to_owned())?
+            .map_err(inbox_send_error);
+        async move {
+            queued?;
+            rx.await
+                .map_err(|_| "notifications unavailable".to_owned())?
+        }
     }
 }
 
@@ -518,6 +526,26 @@ async fn remove_notifications_object(conn: &zbus::Connection) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn manual_toggle_follows_quiet_timer_even_when_polled_first() {
+        let (tx, rx) = async_channel::bounded(2);
+        let client = NotificationClient::new(tx, watch::channel(Policy::default()).0);
+        let mut store = NotificationStore::default();
+        let timer = client.command(NotificationCommand::EnableDnd(Some(Duration::from_secs(
+            60,
+        ))));
+        let manual = client.command(NotificationCommand::ToggleDnd);
+        let (second, first, ()) = tokio::join!(biased; manual, timer, async {
+            for _ in 0..2 {
+                apply_work(&mut store, rx.recv().await.expect("command")).await.expect("apply");
+            }
+        });
+        first.expect("timer");
+        second.expect("toggle");
+        assert!(!store.snapshot().dnd);
+        assert!(store.snapshot().dnd_until.is_none());
+    }
 
     #[tokio::test]
     async fn reminder_is_acknowledged_inside_dnd_but_not_when_closed() {

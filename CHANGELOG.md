@@ -4,6 +4,10 @@ See the [roadmap](ROADMAP.md) for planned work. Entries below describe changes a
 
 ## Unreleased
 
+- Queue notification actions in input order so turning Quiet off wins over a preceding timer. Refresh the Focus end time after waking.
+- Keep keyboard focus on a moved Control Center tile.
+- Hide project stripes on all outputs and in the launcher while two named workspaces have the same name. Refuse ambiguous project launches and restores.
+
 - Customize up to twelve Control Center tiles with the pencil button. Reorder shortcuts, restore defaults and save named Focus, Quiet and Caffeine timers.
 - Match named project workspaces to launcher results and previews with automatic or hand-picked colors.
 - Show an unavailable microphone when its mute state cannot be read.

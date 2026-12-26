@@ -333,9 +333,15 @@ enabled = true
     def clean(data):
         image = Image.open(io.BytesIO(data)).convert("RGB")
         require(mask(image, CARD).getbbox() is None, "card in the picture")
-        # A fading card would tint the plain window underneath.
-        corner = image.crop((SIZE[0] - 340, SIZE[1] - 320, SIZE[0], SIZE[1])) if image.size == SIZE else image
-        require(len(corner.getcolors(4096) or range(99)) < 24, "trace of a fading card in the picture")
+        # Compare with the real background, including the compositor's rounded
+        # corners. Counting distinct colors misidentified antialiasing as a card.
+        if image.size == SIZE:
+            area = (SIZE[0] - 340, SIZE[1] - 320, *SIZE)
+            actual, expected = image.crop(area), before.crop(area)
+        else:
+            actual, expected = image, before.crop((200, 700, 500, 900))
+        require(actual.size == expected.size and actual.tobytes() == expected.tobytes(),
+                "trace of a fading card in the picture")
         return image
 
     def snapshot(name):

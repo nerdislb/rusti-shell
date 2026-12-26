@@ -16,6 +16,9 @@ root = Path(__file__).resolve().parents[1]
 VirtualPointer = runpy.run_path(str(root / 'scripts/check-geometry-motion.py'))['VirtualPointer']
 if not __debug__:
     raise RuntimeError("Run without -O")
+for dependency in ("sway", "swaymsg", "dbus-daemon", "notify-send"):
+    if not shutil.which(dependency):
+        raise SystemExit(f"Docking test requires {dependency} on PATH.")
 
 
 def inspect_layers(log, expected, calendar):
