@@ -24,12 +24,16 @@ impl Strip {
     }
 
     pub fn attach(&self, parent: &Row) {
+        if let Some(old) = self.row.parent().and_downcast::<Row>() {
+            old.remove(&self.row);
+        }
+        self.row.set_orientation(parent.orientation());
         parent.append(&self.row);
     }
 
-    pub(super) fn update(&mut self, cards: &[Card]) {
+    pub(super) fn update(&mut self, cards: &[Card]) -> bool {
         if self.last == cards {
-            return;
+            return false;
         }
         self.last = cards.to_vec();
         while let Some(w) = self.row.first_child() {
@@ -49,6 +53,7 @@ impl Strip {
             self.row.append(&item);
         }
         self.row.set_visible(!cards.is_empty());
+        true
     }
 }
 

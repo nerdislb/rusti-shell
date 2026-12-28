@@ -4,6 +4,7 @@
 import argparse
 from datetime import datetime
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -26,6 +27,8 @@ DEFAULT_CRITICAL_PERCENT = 95
 PROVIDERS = {
     "anthropic": ("CL", "Claude (Anthropic)"),
     "openai": ("OA", "OpenAI"),
+    "grok": ("GR", "Grok"),
+    "supergrok": ("SG", "SuperGrok"),
     "antigravity": ("AG", "Antigravity"),
 }
 SEVERITY = {"mid": 1, "high": 2, "critical": 3}
@@ -63,9 +66,9 @@ def format_reset(metric):
     try:
         reset = datetime.fromisoformat(metric["reset_at"]).astimezone()
         stamp = reset.strftime("%b %d %H:%M")
-        return f"resets {stamp}", clamp_utf8(f"Resets {stamp}", MAX_PANEL_DETAIL_BYTES)
+        return f"resets {stamp}", clamp_utf8(f"Resets {stamp}", MAX_PANEL_DETAIL_BYTES), int(reset.timestamp())
     except (KeyError, TypeError, ValueError, OverflowError, OSError):
-        return "reset unknown", "Reset time unknown"
+        return "reset unknown", "Reset time unknown", None
 
 
 def meter_state(metric, stale, warn_percent, critical_percent):
@@ -81,7 +84,7 @@ def meter_state(metric, stale, warn_percent, critical_percent):
 
 def reading(metric, seen, stale=False, warn_percent=DEFAULT_WARN_PERCENT, critical_percent=DEFAULT_CRITICAL_PERCENT):
     window = format_window_label(metric, seen)
-    tooltip_when, panel_when = format_reset(metric)
+    tooltip_when, panel_when, reset_at = format_reset(metric)
     state = meter_state(metric, stale, warn_percent, critical_percent)
     tooltip_line = f"{window}: {metric['percent']}% used, {tooltip_when}"
     panel_meter = {
@@ -90,6 +93,8 @@ def reading(metric, seen, stale=False, warn_percent=DEFAULT_WARN_PERCENT, critic
         "detail": panel_when,
         "state": state,
     }
+    if reset_at is not None and 0 <= reset_at <= 253402300799 and os.environ.get("RUSTI_WIDGET_RESET_AT") == "1":
+        panel_meter["reset_at"] = reset_at
     return tooltip_line, panel_meter
 
 
@@ -331,16 +336,16 @@ def timeout(*_):
     raise TimeoutError
 
 
-def read_report():
+def read_report(executable="ai-usagebar", seconds=30):
     with subprocess.Popen(
         # Rusti cancels the stream itself on reload. Tie an in-flight CLI
         # to this process too, even if the stream gets SIGKILL.
-        ["/usr/bin/setpriv", "--pdeathsig", "KILL", "--", "ai-usagebar", "usage", "--json"],
+        ["/usr/bin/setpriv", "--pdeathsig", "KILL", "--", executable, "usage", "--json"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     ) as cli:
-        signal.alarm(30)
+        signal.alarm(seconds)
         try:
             raw = cli.stdout.read(MAX_BYTES + 1)
             if len(raw) > MAX_BYTES or cli.wait() != 0:
@@ -384,25 +389,66 @@ def parse_args(argv=None):
         action="store_true",
         help="Disable optional quota warning banners and warning states.",
     )
+    parser.add_argument(
+        "--grok-cli",
+        metavar="PATH",
+        help="Also read the signed-in Grok plan with PATH usage --json.",
+    )
     args = parser.parse_args(argv)
     if args.no_warnings:
-        return 0, 0
-    return args.warn, args.critical
+        args.warn = args.critical = 0
+    return args
 
 
-def poll(warn_percent=DEFAULT_WARN_PERCENT, critical_percent=DEFAULT_CRITICAL_PERCENT):
+def safe_report(executable, seconds):
     try:
-        report = read_report()
-        if isinstance(report, dict) and isinstance(report.get("entries"), list):
-            return widget(report, warn_percent=warn_percent, critical_percent=critical_percent)
+        report = read_report(executable, seconds)
+        if isinstance(report, dict):
+            return report
     except (OSError, ValueError, RecursionError):
         pass
-    return widget({"entries": []}, warn_percent=warn_percent, critical_percent=critical_percent)
+    return {}
+
+
+def grok_plan(data):
+    """Only keep the plan window, used percentage and reset, never billing fields."""
+    unavailable = {"id": "grok", "status": "unavailable"}
+    pct = data.get("usedPercent")
+    if (data.get("status") != "ok" or data.get("partialFailure")
+            or type(pct) not in (int, float) or not 0 <= pct <= 100):
+        return unavailable
+    period = data.get("period")
+    seconds = next((n for n, label in WINDOWS.items() if label.lower() == period), None)
+    # Keep both the empty and the full indicator exclusive to exact limits.
+    percent = 0 if pct == 0 else 100 if pct == 100 else max(1, min(99, round(pct)))
+    metric = {"window_secs": seconds, "percent": percent, "reset_at": data.get("resetsAt")}
+    return {"id": "grok", "status": "ready", "metrics": [metric]}
+
+
+def poll(warn_percent=DEFAULT_WARN_PERCENT, critical_percent=DEFAULT_CRITICAL_PERCENT,
+         grok_cli=None):
+    report = safe_report("ai-usagebar", 30)
+    if grok_cli:
+        # A stale aggregate only applies to that source. The direct plan
+        # supersedes other Grok readings and has an independent failure state.
+        entries = report.get("entries")
+        merged = []
+        for e in entries if isinstance(entries, list) else []:
+            if not isinstance(e, dict) or not isinstance(e.get("id"), str):
+                continue
+            if e["id"].partition("@")[0] in ("grok", "supergrok"):
+                continue
+            if report.get("stale"):
+                e["stale"] = True
+            merged.append(e)
+        merged.append(grok_plan(safe_report(grok_cli, 15)))
+        report = {"entries": merged, "primary": report.get("primary")}
+    return widget(report, warn_percent=warn_percent, critical_percent=critical_percent)
 
 
 if __name__ == "__main__":
-    warn_pct, crit_pct = parse_args(sys.argv[1:])
+    args = parse_args(sys.argv[1:])
     signal.signal(signal.SIGALRM, timeout)
     while True:
-        print(json.dumps(poll(warn_pct, crit_pct)), flush=True)
+        print(json.dumps(poll(args.warn, args.critical, args.grok_cli)), flush=True)
         time.sleep(300)

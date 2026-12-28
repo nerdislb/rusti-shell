@@ -1,11 +1,14 @@
 //! F6 is an explicit, temporary visit to one output. Do not retain a list
-//! of buttons: tray, dock and workspace rows can disappear between presses.
+//! of targets: tray, dock and workspace rows can disappear between presses.
 use super::*;
-use gtk4::{EventControllerKey, Popover};
+use gtk4::{EventControllerKey, Popover, Scale, Widget};
 use gtk4_layer_shell::KeyboardMode;
 
-fn buttons(root: &gtk4::Widget, targets: &mut Vec<Button>) {
+fn collect_targets(root: &Widget, targets: &mut Vec<Widget>, detail_only: bool) {
     if !root.is_mapped()
+        || (detail_only && root.has_css_class("ember-face"))
+        || !root.can_target()
+            && (root.has_css_class("ember-face") || root.has_css_class("ember-detail"))
         || !root.is_sensitive()
         || root.is::<Popover>()
         || root
@@ -14,24 +17,48 @@ fn buttons(root: &gtk4::Widget, targets: &mut Vec<Button>) {
     {
         return;
     }
-    if let Some(b) = root.downcast_ref::<Button>() {
-        targets.push(b.clone());
+    if root.is::<Button>() || root.is::<Scale>() {
+        targets.push(root.clone());
         return;
     }
     for child in crate::access::children(root) {
-        buttons(&child, targets);
+        collect_targets(&child, targets, detail_only);
     }
 }
 
-fn targets(win: &ApplicationWindow) -> Vec<Button> {
+fn targets(win: &ApplicationWindow) -> Vec<Widget> {
     let mut list = Vec::new();
     if let Some(root) = win.child() {
-        buttons(&root, &mut list);
+        collect_targets(&root, &mut list, win.has_css_class("ember-open"));
     }
     list
 }
 
-fn focus(win: &ApplicationWindow, target: &Button) {
+fn initial_target(list: &[Widget], clock: bool) -> Option<&Widget> {
+    list.iter()
+        .find(|w| {
+            w.has_css_class("ember-current-space")
+                || (clock && w.has_css_class("ember-clock-button"))
+        })
+        .or_else(|| list.first())
+}
+
+pub(super) fn focus_card(win: &ApplicationWindow, container: &gtk4::Box, clock: bool) {
+    if !win.has_css_class("navigating") {
+        return;
+    }
+    let mut list = Vec::new();
+    collect_targets(container.upcast_ref(), &mut list, false);
+    if let Some(target) = initial_target(&list, clock) {
+        focus(win, target);
+    } else if let Some(target) = targets(win).first() {
+        focus(win, target);
+    } else {
+        leave(win);
+    }
+}
+
+fn focus(win: &ApplicationWindow, target: &Widget) {
     let prior = GtkWindowExt::focus(win);
     if !target.is_focusable() {
         target.add_css_class("bar-key-target");
@@ -39,7 +66,7 @@ fn focus(win: &ApplicationWindow, target: &Button) {
     }
     win.set_focus_visible(true);
     target.grab_focus();
-    if let Some(old) = prior.filter(|old| old != target.upcast_ref::<gtk4::Widget>()) {
+    if let Some(old) = prior.filter(|old| old != target) {
         reset_target(&old);
     }
 }
@@ -60,12 +87,30 @@ fn active_menu(win: &ApplicationWindow) -> Option<Popover> {
 /// Umbriel can return focus to the previous client on a new popup grab.
 /// In keyboard mode keep the existing seat and only move GTK focus.
 pub(crate) fn show_menu(pop: &Popover) {
+    ember::reveal::prepare_menu(pop);
     let Some(win) = pop
         .root()
         .and_downcast::<ApplicationWindow>()
         .filter(|w| w.has_css_class("navigating"))
     else {
-        pop.popup();
+        // A pointer press repaints the dock itself. Mapping the animated
+        // popup on that same frame can discard presentation feedback for
+        // the shared GTK frame clock. Give the press two frames at 60 Hz.
+        // Keyboard grabs and reduced motion stay synchronous.
+        if pop.has_css_class("ember-menu") && crate::motion::duration() > 0 {
+            let weak = pop.downgrade();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(34), move || {
+                // Both menu hosts unparent superseded popovers.
+                if let Some(menu) = weak
+                    .upgrade()
+                    .filter(|p| p.parent().is_some_and(|w| w.is_mapped()))
+                {
+                    menu.popup();
+                }
+            });
+        } else {
+            pop.popup();
+        }
         return;
     };
     let anchor = GtkWindowExt::focus(&win).as_ref().map(|w| w.downgrade());
@@ -92,7 +137,7 @@ pub(crate) fn show_menu(pop: &Popover) {
         {
             let mut entries = Vec::new();
             if let Some(child) = menu.child() {
-                buttons(&child, &mut entries);
+                collect_targets(&child, &mut entries, false);
             }
             let n = entries.len();
             if n == 0 {
@@ -137,9 +182,16 @@ fn leave(win: &ApplicationWindow) {
     if let Some(pop) = menu {
         pop.popdown();
     }
-    win.set_keyboard_mode(KeyboardMode::None);
-    for button in targets(win) {
-        reset_target(&button);
+    // A pointer press ends the F6 visit. An expanded card still owns Escape
+    // until it closes, just as when it was opened with the pointer.
+    let card_active = win.has_css_class("ember-open") && win.is_mapped() && win.is_active();
+    win.set_keyboard_mode(if card_active {
+        KeyboardMode::Exclusive
+    } else {
+        KeyboardMode::None
+    });
+    for target in targets(win) {
+        reset_target(&target);
     }
     if let Some(widget) = GtkWindowExt::focus(win) {
         GtkWindowExt::set_focus(win, gtk4::Widget::NONE);
@@ -149,7 +201,35 @@ fn leave(win: &ApplicationWindow) {
 
 pub(super) fn attach(win: &ApplicationWindow, tx: &async_channel::Sender<UiAction>) {
     win.connect_unmap(leave);
-    win.connect_is_active_notify(|w| {
+    // Each output owns at most one pending focus request. A previous
+    // calendar visit must never time out a later F6 handoff on the same
+    // window, even if the compositor has yet to confirm the new focus.
+    let pending = Rc::new(RefCell::new(None::<glib::SourceId>));
+    let guard = pending.clone();
+    win.connect_css_classes_notify(move |w| {
+        if !w.has_css_class("navigating") {
+            if let Some(id) = guard.take() {
+                id.remove();
+            }
+        } else if !w.is_active() && guard.borrow().is_none() {
+            let weak = w.downgrade();
+            let request = guard.clone();
+            let id = glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
+                request.take();
+                if let Some(w) = weak.upgrade()
+                    && w.has_css_class("navigating")
+                    && !w.is_active()
+                {
+                    leave(&w);
+                }
+            });
+            guard.replace(Some(id));
+        }
+    });
+    win.connect_is_active_notify(move |w| {
+        if let Some(id) = pending.take() {
+            id.remove();
+        }
         if !w.is_active() {
             leave(w);
         } else if w.has_css_class("navigating") {
@@ -174,12 +254,32 @@ pub(super) fn attach(win: &ApplicationWindow, tx: &async_channel::Sender<UiActio
         let Some(win) = control.widget().and_downcast::<ApplicationWindow>() else {
             return Proceed;
         };
-        if !win.has_css_class("navigating") {
-            return Proceed;
+        if key == Key::Escape && win.has_css_class("ember-open") && active_menu(&win).is_none() {
+            send_ui_action(&tx, UiAction::DismissCard(win));
+            return Stop;
         }
         let mods = mods & gtk4::accelerator_get_default_mod_mask();
         if active_menu(&win).is_some() {
             return Proceed;
+        }
+        if !win.has_css_class("navigating") {
+            // A card opened with the pointer already owns the keyboard.
+            // Start at the same row as F6, without skipping it on the first Tab.
+            let enter = (mods.is_empty()
+                && matches!(
+                    key,
+                    Key::Tab | Key::ISO_Left_Tab | Key::Left | Key::Right | Key::Up | Key::Down
+                ))
+                || (mods == gdk::ModifierType::SHIFT_MASK
+                    && matches!(key, Key::Tab | Key::ISO_Left_Tab));
+            if !enter || !win.has_css_class("ember-open") {
+                return Proceed;
+            }
+            win.add_css_class("navigating");
+            if let Some(target) = initial_target(&targets(&win), false) {
+                focus(&win, target);
+            }
+            return Stop;
         }
         if key == Key::Escape
             || (key == Key::F6 && (mods.is_empty() || mods == gdk::ModifierType::SHIFT_MASK))
@@ -192,10 +292,20 @@ pub(super) fn attach(win: &ApplicationWindow, tx: &async_channel::Sender<UiActio
         }
         let list = targets(&win);
         if list.is_empty() {
-            leave(&win);
+            // The outgoing face is already disabled while the detail fades in.
+            if !win.has_css_class("ember-open") {
+                leave(&win);
+            }
             return Stop;
         }
-        let index = list.iter().position(|b| b.is_focus());
+        let index = list.iter().position(|w| w.is_focus());
+        // The range's own key bindings respect direction, step and bounds.
+        // Tab and Shift+Tab still move between controls.
+        if matches!(key, Key::Left | Key::Right | Key::Up | Key::Down)
+            && index.is_some_and(|i| list[i].is::<Scale>())
+        {
+            return Proceed;
+        }
         let next = match (key, mods) {
             (Key::Tab | Key::ISO_Left_Tab, gdk::ModifierType::SHIFT_MASK) => {
                 index.unwrap_or(0).checked_sub(1).unwrap_or(list.len() - 1)
@@ -209,11 +319,16 @@ pub(super) fn attach(win: &ApplicationWindow, tx: &async_channel::Sender<UiActio
             (Key::End, _) => list.len() - 1,
             (Key::Return | Key::KP_Enter | Key::space, _) => {
                 // A stale selection must never activate a replacement row.
-                if let Some(i) = index {
-                    let button = &list[i];
-                    if !["group-toggle", "opens-menu", "multi-window"]
-                        .iter()
-                        .any(|name| button.has_css_class(name))
+                if let Some(button) = index.and_then(|i| list[i].downcast_ref::<Button>()) {
+                    if ![
+                        "group-toggle",
+                        "opens-menu",
+                        "multi-window",
+                        "keeps-card",
+                        "ember-next-page",
+                    ]
+                    .iter()
+                    .any(|name| button.has_css_class(name))
                     {
                         leave(&win);
                     }
@@ -247,34 +362,32 @@ pub(super) fn context_menu(button: &Button, open: impl Fn(gtk4::Widget) + 'stati
     button.add_controller(key);
 }
 
+pub(super) fn begin_visit(win: &ApplicationWindow) {
+    win.add_css_class("navigating");
+    // A mapped layer cannot request focus with OnDemand alone. Give
+    // focus back to the compositor immediately after the handoff.
+    win.set_keyboard_mode(KeyboardMode::Exclusive);
+}
+
 impl BarWindow {
     pub(crate) fn focus_bar(&self, last: bool) -> bool {
+        self.restore_focus_row();
         let win = &self.window;
         if !win.is_layer_window() || !win.is_mapped() {
             return false;
         }
         let list = targets(win);
-        let Some(button) = (if last { list.last() } else { list.first() }) else {
+        let Some(target) = (if last { list.last() } else { list.first() }) else {
             return false;
         };
-        win.add_css_class("navigating");
-        // A mapped layer cannot request focus with OnDemand alone. Give
-        // focus back to the compositor immediately after the handoff.
-        win.set_keyboard_mode(KeyboardMode::Exclusive);
-        let pending = win.downgrade();
-        glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
-            if let Some(w) = pending.upgrade()
-                && w.has_css_class("navigating")
-                && !w.is_active()
-            {
-                leave(&w);
-            }
-        });
-        focus(win, button);
+        begin_visit(win);
+        focus(win, target);
         true
     }
 
     pub(crate) fn release_bar(&self) {
+        self.remember_keyboard_origin();
+        self.collapse_ember();
         leave(&self.window);
     }
 }

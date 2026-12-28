@@ -1,5 +1,6 @@
-//! Per-monitor GTK4 layer-shell left vertical bar window and section builders.
+//! Per-monitor GTK4 layer-shell bar window and section builders.
 
+pub(crate) mod ember;
 pub(crate) mod keyboard;
 use crate::access;
 use std::cell::RefCell;
@@ -36,6 +37,29 @@ const PILL_ICON_SIZE: i32 = 14;
 const CHEVRON_ICON_SIZE: i32 = 14;
 const TRAY_ICON_SIZE: i32 = 16;
 
+/// Existing Control Center pages available directly from dock cards.
+#[derive(Debug, Clone, Copy)]
+pub enum SystemLink {
+    Settings,
+    Displays,
+    Session,
+    Monitor,
+}
+
+/// Pages presented in place of an expanded dock card.
+#[derive(Debug, Clone, Copy)]
+pub enum DockPage {
+    Controls,
+    SystemLink(SystemLink),
+    History,
+    Badge,
+    Search,
+    QuickCenter,
+    Apps,
+    Agents,
+    AppAgents,
+}
+
 /// Unified UI callback action emitted by bar widgets to the daemon main loop.
 #[derive(Debug, Clone)]
 pub enum UiAction {
@@ -45,10 +69,12 @@ pub enum UiAction {
     Service(ServiceCommand),
     SettleLaptop(u64),
     ExtensionTaskCount(u64, Option<usize>),
-    Widget(String, crate::widget::Action),
+    Widget(u64, String, crate::widget::Action),
+    DockPage(u64, DockPage),
     /// Toggle the Control Center popup anchored to the bar.
     ToggleControlCenter,
     FocusBar(ApplicationWindow, bool),
+    DismissCard(ApplicationWindow),
     ToggleOverview,
     Desk(Option<&'static str>),
     Notification(rusti_services::notifications::NotificationCommand),
@@ -324,7 +350,7 @@ struct WidgetView {
 }
 
 impl WidgetView {
-    fn new(id: &str, tx: &async_channel::Sender<UiAction>) -> Self {
+    fn new(instance: u64, id: &str, tx: &async_channel::Sender<UiAction>) -> Self {
         use crate::widget::Action;
         let content = GtkBox::new(Orientation::Vertical, 0);
         let icon = Image::new();
@@ -340,7 +366,10 @@ impl WidgetView {
         button.set_visible(false);
         let (sender, target) = (tx.clone(), id.to_owned());
         button.connect_clicked(move |_| {
-            send_ui_action(&sender, UiAction::Widget(target.clone(), Action::Click))
+            send_ui_action(
+                &sender,
+                UiAction::Widget(instance, target.clone(), Action::Click),
+            )
         });
         let scroll = EventControllerScroll::new(
             EventControllerScrollFlags::VERTICAL | EventControllerScrollFlags::DISCRETE,
@@ -355,7 +384,7 @@ impl WidgetView {
             } else {
                 Action::ScrollDown
             };
-            send_ui_action(&sender, UiAction::Widget(target.clone(), action));
+            send_ui_action(&sender, UiAction::Widget(instance, target.clone(), action));
             glib::Propagation::Stop
         });
         button.add_controller(scroll);
@@ -385,8 +414,17 @@ impl WidgetView {
         self.icon.set_visible(!d.icon.is_empty());
         if !d.icon.is_empty() {
             let theme = IconTheme::for_display(&self.icon.display());
-            self.icon.set_icon_name(Some(if theme.has_icon(&d.icon) {
+            let name = if self.id == "updates"
+                && self.button.has_css_class("ember-next-page")
+                && d.icon == "software-update-available-symbolic"
+                && theme.has_icon(ember::UPDATES_ICON)
+            {
+                ember::UPDATES_ICON
+            } else {
                 &d.icon
+            };
+            self.icon.set_icon_name(Some(if theme.has_icon(name) {
+                name
             } else {
                 FALLBACK_ICON_NAME
             }));
@@ -394,8 +432,13 @@ impl WidgetView {
         self.button
             .set_tooltip_text((!d.tooltip.is_empty()).then_some(d.tooltip.as_str()));
         let id_class = format!("widget-{}", self.id);
+        // Preserve the F6 page handoff on each new widget report.
+        let nested = self.button.has_css_class("ember-next-page");
         self.button
             .set_css_classes(&["pill-btn", "custom-widget", &id_class]);
+        if nested {
+            self.button.add_css_class("ember-next-page");
+        }
         if !d.class.is_empty() {
             self.button.add_css_class(&format!("state-{}", d.class));
         }
@@ -461,7 +504,7 @@ struct SystemMetricsWidgets {
 struct ActiveDockDrag {
     from_idx: usize,
     app_id: String,
-    start_y: f64,
+    start_axis: f64,
     slots: Vec<SlotSpan>,
     buttons: Vec<Button>,
     active: bool,
@@ -476,12 +519,15 @@ struct DockContainer {
     active_drag: Rc<RefCell<Option<ActiveDockDrag>>>,
 }
 
-/// Per-monitor GTK4 layer-shell window hosting the minimal vertical left bar.
+/// One layer-shell window per monitor, shared by both bar layouts.
 pub struct BarWindow {
     // Connector names may arrive late or be reused after a reconnect.
     pub(crate) instance: u64,
     window: ApplicationWindow,
+    monitor: gdk::Monitor,
+    recording_host: GtkBox,
     root: CenterBox,
+    ember: Option<ember::Ember>,
     start_box: GtkBox,
     center_box: GtkBox,
     end_box: GtkBox,
@@ -519,6 +565,14 @@ pub struct BarWindow {
     icon_cache: DockIconCache<gdk::Texture>,
 }
 
+pub(crate) fn sidebar_width(config: &Config) -> u32 {
+    if config.bar.ember() {
+        0
+    } else {
+        config.bar.clamped_width() + inset(config) as u32
+    }
+}
+
 pub(crate) fn inset(config: &Config) -> i32 {
     if config.appearance.profile == rusti_core::config::ColorProfile::Ink {
         6
@@ -527,7 +581,7 @@ pub(crate) fn inset(config: &Config) -> i32 {
     }
 }
 impl BarWindow {
-    /// Creates a layer-shell left bar window bound to `monitor`.
+    /// Creates a layer-shell bar window bound to `monitor`.
     #[must_use]
     pub fn new(
         app: &Application,
@@ -600,6 +654,9 @@ impl BarWindow {
         let mut bar = Self {
             window,
             root,
+            monitor: monitor.clone(),
+            recording_host: end,
+            ember: None,
             start_box,
             center_box,
             end_box,
@@ -665,6 +722,9 @@ impl BarWindow {
     /// top-level or inside an expanded collapsible group) on this bar window.
     #[must_use]
     pub fn has_expanded_metrics(&self) -> bool {
+        if let Some(ember) = &self.ember {
+            return ember.monitor_visible();
+        }
         let expanded = self.group_expanded.borrow();
         any_metrics_visible(&self.bar_config, &expanded)
     }
@@ -693,13 +753,9 @@ impl BarWindow {
         state: &CompositorState,
         desktop_index: &DesktopIndex,
     ) {
-        let width = config.bar.clamped_width() as i32;
-        if self.window.is_layer_window() {
-            self.window.set_margin(Edge::Left, inset(config));
+        if config.bar.ember() != self.bar_config.ember() {
+            self.release_bar();
         }
-        self.window.set_default_size(width, -1);
-        self.root.set_width_request(width);
-        self.window.queue_resize();
         sync_group_expanded_state(
             &mut self.group_expanded.borrow_mut(),
             Some(&self.bar_config.groups),
@@ -734,6 +790,7 @@ impl BarWindow {
 
     /// Updates workspace indicators and dock entries from the latest compositor snapshot.
     pub fn update_compositor(&mut self, state: &CompositorState, desktop_index: &DesktopIndex) {
+        self.sync_ember_fullscreen(state);
         let workspaces = project_workspaces(state, &self.output_name);
         if self.last_workspaces.as_ref() != Some(&workspaces) {
             // Keep existing buttons (and their hover state) on window changes.
@@ -744,6 +801,13 @@ impl BarWindow {
                 previews.insert(ws.id.clone(), names);
             }
             drop(previews);
+            if let Some(ember) = &self.ember {
+                ember.workspaces(
+                    &workspaces,
+                    &self.project_colors,
+                    &self.workspace_icons.borrow(),
+                );
+            }
             self.render_workspaces(&workspaces);
             self.last_workspaces = Some(workspaces);
         }
@@ -751,6 +815,9 @@ impl BarWindow {
         let dock_entries = project_dock(state, &self.dock_config, desktop_index);
         if self.last_dock.as_ref() != Some(&dock_entries) {
             self.render_dock(&dock_entries);
+            if let Some(ember) = &self.ember {
+                ember.apps(&dock_entries, self.last_dock.as_deref().unwrap_or_default());
+            }
             self.last_dock = Some(dock_entries);
         }
     }
@@ -771,8 +838,11 @@ impl BarWindow {
 
     /// Updates status icons, inhibitor pills, system metrics, and tray buttons from `state`.
     pub fn update_services(&mut self, state: &ServicesState) {
+        if let Some(ember) = &self.ember {
+            ember.services(state);
+        }
         let s = &state.notifications;
-        let text = crate::notifications::badge(s);
+        let text = crate::notifications::badge(s).filter(|_| self.ember.is_none() || s.unread > 0);
         for (button, label) in &self.badges {
             button.set_visible(text.is_some());
             if let Some(value) = &text {
@@ -806,6 +876,7 @@ impl BarWindow {
         let tray = project_tray_items(&state.tray);
         if self.last_tray.as_ref() != Some(&tray) {
             self.render_tray(&tray);
+            self.fit_apps_panel();
             self.last_tray = Some(tray);
             any_changed = true;
         }
@@ -831,6 +902,7 @@ impl BarWindow {
     }
 
     pub(crate) fn set_presenting(&self, active: bool) {
+        self.set_ember_presenting(active);
         for clock in &self.clock_widgets {
             if clock.privacy.set_presenting(active) {
                 clock.button.trigger_tooltip_query();
@@ -839,6 +911,7 @@ impl BarWindow {
     }
 
     pub(crate) fn bind_calendar(&self, calendar: &Rc<crate::reminders::Controller>) {
+        self.bind_countdown(calendar);
         for clock in &self.clock_widgets {
             let weak = Rc::downgrade(calendar);
             let privacy = clock.privacy.clone();
@@ -873,6 +946,9 @@ impl BarWindow {
         use crate::capture::Recording;
         access::label(&self.recording, "Stop screen recording");
         self.recording.set_visible(recording.is_some());
+        if let Some(ember) = &self.ember {
+            ember.recording(recording.is_some());
+        }
         self.recording
             .set_sensitive(matches!(recording, Some(Recording::Running { .. })));
         match recording {
@@ -894,36 +970,72 @@ impl BarWindow {
 
     /// Toggles bar visibility and layer-shell exclusive zone cleanly.
     pub fn set_visible_bar(&self, visible: bool) {
-        if self.window.is_layer_window() {
-            if visible {
-                self.window.auto_exclusive_zone_enable();
-            } else {
+        if !visible {
+            self.window.set_visible(false);
+            self.release_bar();
+            if self.window.is_layer_window() {
                 self.window.set_exclusive_zone(0);
             }
+            return;
         }
-        if visible {
-            self.window.present();
-        } else {
-            self.release_bar();
-            self.window.set_visible(false);
+        // A tall layer remapped at rest can retain an unfinished GTK frame.
+        // Keep its surface alive for pending pointer events while hidden, then
+        // start a fresh frame clock immediately before showing it again.
+        if self.ember.is_some() && !self.window.is_mapped() && self.window.is_realized() {
+            WidgetExt::unrealize(&self.window);
         }
+        if self.window.is_layer_window() {
+            if self.ember.is_some() {
+                self.window.set_exclusive_zone(ember::ZONE);
+            } else {
+                self.window.auto_exclusive_zone_enable();
+            }
+        }
+        self.window.present();
     }
 
     pub(crate) fn update_widgets(&self, hub: &crate::widget::Hub, changed: Option<&str>) {
+        if changed.is_none_or(|id| id == "ai-usage")
+            && let Some(e) = &self.ember
+        {
+            e.update_quota(hub);
+        }
+        if changed.is_none_or(|id| id == "updates")
+            && let Some(e) = &self.ember
+        {
+            e.update_packages(hub);
+        }
         for view in &self.custom {
             if changed.is_none_or(|id| id == view.id) {
                 view.update(hub.get(&view.id));
             }
         }
+        self.fit_apps_panel();
     }
 
     pub(crate) fn update_agents(&self, list: &rusti_services::agents::AgentList) {
+        if let Some(ember) = &self.ember {
+            ember.agents(list);
+        }
         for view in &self.agents {
             view.update(list);
+        }
+        self.fit_apps_panel();
+    }
+
+    pub(crate) fn fit_apps_panel(&self) {
+        if let Some(ember) = &self.ember {
+            ember.fit_apps_panel();
         }
     }
 
     fn rebuild_sections(&mut self, config: &Config) {
+        if self.ember.take().is_some() {
+            if let Some(host) = self.recording.parent().and_downcast::<GtkBox>() {
+                host.remove(&self.recording);
+            }
+            self.window.set_child(gtk4::Widget::NONE);
+        }
         clear_box(&self.start_box);
         clear_box(&self.center_box);
         clear_box(&self.end_box);
@@ -940,6 +1052,11 @@ impl BarWindow {
         self.badges.clear();
         self.tray_containers.clear();
 
+        if config.bar.ember() {
+            self.build_ember(config);
+            return;
+        }
+        self.restore_left(config);
         let [start_entries, center_entries, end_entries] = resolve_bar_sections(&config.bar);
 
         let start_box = self.start_box.clone();
@@ -1131,7 +1248,15 @@ impl BarWindow {
                 self.overview_buttons.push(overview);
             }
             ModuleId::Dock => {
-                let dock_box = GtkBox::new(Orientation::Vertical, 2);
+                let horizontal = self.bar_config.ember();
+                let dock_box = GtkBox::new(
+                    if horizontal {
+                        Orientation::Horizontal
+                    } else {
+                        Orientation::Vertical
+                    },
+                    2,
+                );
                 dock_box.add_css_class("dock");
                 dock_box.set_halign(Align::Center);
                 dock_box.set_hexpand(false);
@@ -1188,7 +1313,14 @@ impl BarWindow {
                             {
                                 hit_idx = Some(idx);
                             }
-                            slots.push(SlotSpan { top, bottom });
+                            slots.push(if horizontal {
+                                SlotSpan {
+                                    top: left,
+                                    bottom: right,
+                                }
+                            } else {
+                                SlotSpan { top, bottom }
+                            });
                             buttons.push(button);
                             child = next;
                         }
@@ -1206,7 +1338,7 @@ impl BarWindow {
                         *active_drag.borrow_mut() = Some(ActiveDockDrag {
                             from_idx,
                             app_id,
-                            start_y,
+                            start_axis: if horizontal { start_x } else { start_y },
                             slots,
                             buttons,
                             active: false,
@@ -1243,10 +1375,11 @@ impl BarWindow {
                                     drag_state.buttons.get(drag_state.from_idx).cloned();
                             }
 
-                            let pointer_y = drag_state.start_y + offset_y;
+                            let pointer_axis = drag_state.start_axis
+                                + if horizontal { offset_x } else { offset_y };
                             let indicator_change = compute_drop_target(
                                 drag_state.from_idx,
-                                pointer_y,
+                                pointer_axis,
                                 &drag_state.slots,
                             )
                             .and_then(
@@ -1368,6 +1501,16 @@ impl BarWindow {
             }
             ModuleId::System => {
                 let metrics_box = GtkBox::new(Orientation::Vertical, 1);
+                if self.bar_config.ember() {
+                    let tx = self.action_tx.clone();
+                    metrics_box.connect_map(move |_| {
+                        send_ui_action(&tx, UiAction::MetricsVisibilityChanged)
+                    });
+                    let tx = self.action_tx.clone();
+                    metrics_box.connect_unmap(move |_| {
+                        send_ui_action(&tx, UiAction::MetricsVisibilityChanged)
+                    });
+                }
                 metrics_box.add_css_class("metrics-box");
                 metrics_box.set_halign(Align::Center);
                 metrics_box.set_hexpand(false);
@@ -1416,7 +1559,14 @@ impl BarWindow {
                 self.caffeine_buttons.push(button);
             }
             ModuleId::Tray => {
-                let tray_box = GtkBox::new(Orientation::Vertical, 2);
+                let tray_box = GtkBox::new(
+                    if self.bar_config.ember() {
+                        Orientation::Horizontal
+                    } else {
+                        Orientation::Vertical
+                    },
+                    2,
+                );
                 tray_box.add_css_class("tray");
                 tray_box.set_halign(Align::Center);
                 tray_box.set_hexpand(false);
@@ -1427,17 +1577,28 @@ impl BarWindow {
                 let label = Label::new(None);
                 let button = build_compact_button(&label, &["notification-badge"]);
                 let tx = self.action_tx.clone();
-                button.connect_clicked(move |_| send_ui_action(&tx, UiAction::History(true)));
+                let instance = self.instance;
+                if self.bar_config.ember() {
+                    button.add_css_class("ember-next-page");
+                    button.connect_clicked(move |_| {
+                        send_ui_action(&tx, UiAction::DockPage(instance, DockPage::Badge))
+                    });
+                } else {
+                    button.connect_clicked(move |_| send_ui_action(&tx, UiAction::History(true)));
+                }
                 container.append(&button);
                 self.badges.push((button, label));
             }
             ModuleId::Agents => {
-                let view = crate::agents::BarView::new(&self.action_tx);
+                let view = crate::agents::BarView::new(
+                    &self.action_tx,
+                    self.bar_config.ember().then_some(self.instance),
+                );
                 container.append(&view.button);
                 self.agents.push(view);
             }
             ModuleId::Widget(id) => {
-                let view = WidgetView::new(id, &self.action_tx);
+                let view = WidgetView::new(self.instance, id, &self.action_tx);
                 container.append(&view.button);
                 self.custom.push(view);
             }
@@ -1576,6 +1737,10 @@ impl BarWindow {
     }
 
     fn apply_clock_to_labels(&self, view: &ClockView) {
+        if let Some(ember) = &self.ember {
+            ember.clock(view);
+            return;
+        }
         for clock in &self.clock_widgets {
             access::label(
                 &clock.button,
@@ -1877,7 +2042,11 @@ impl BarWindow {
             }
             return;
         }
-        let icon_size = clamp_dock_icon_size(self.dock_config.icon_size);
+        let icon_size = if self.bar_config.ember() {
+            28
+        } else {
+            clamp_dock_icon_size(self.dock_config.icon_size)
+        };
         let icon_theme = IconTheme::for_display(&WidgetExt::display(&self.window));
         let pinned_ids: Vec<String> = entries
             .iter()

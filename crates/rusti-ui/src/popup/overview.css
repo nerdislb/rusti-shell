@@ -87,21 +87,27 @@
     border-radius: 10px;
 }
 .rusti-control-center .cc-art.has-cover { padding: 0; }
+.ember-media-compact.cover-rose, .ember-media-detail.cover-rose,
 .rusti-control-center .cc-overview .cc-player.cover-rose {
     background-image: linear-gradient(110deg, alpha(#ff8898, 0.19), alpha(@rusti_fg, 0.04));
 }
+.ember-media-compact.cover-amber, .ember-media-detail.cover-amber,
 .rusti-control-center .cc-overview .cc-player.cover-amber {
     background-image: linear-gradient(110deg, alpha(#f7ba66, 0.19), alpha(@rusti_fg, 0.04));
 }
+.ember-media-compact.cover-green, .ember-media-detail.cover-green,
 .rusti-control-center .cc-overview .cc-player.cover-green {
     background-image: linear-gradient(110deg, alpha(#85dc92, 0.19), alpha(@rusti_fg, 0.04));
 }
+.ember-media-compact.cover-teal, .ember-media-detail.cover-teal,
 .rusti-control-center .cc-overview .cc-player.cover-teal {
     background-image: linear-gradient(110deg, alpha(#54dfce, 0.19), alpha(@rusti_fg, 0.04));
 }
+.ember-media-compact.cover-blue, .ember-media-detail.cover-blue,
 .rusti-control-center .cc-overview .cc-player.cover-blue {
     background-image: linear-gradient(110deg, alpha(#789ff8, 0.19), alpha(@rusti_fg, 0.04));
 }
+.ember-media-compact.cover-violet, .ember-media-detail.cover-violet,
 .rusti-control-center .cc-overview .cc-player.cover-violet {
     background-image: linear-gradient(110deg, alpha(#c18bfc, 0.19), alpha(@rusti_fg, 0.04));
 }

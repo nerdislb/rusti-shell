@@ -356,6 +356,7 @@ struct BackdropInner {
     window: Option<ApplicationWindow>,
     closing: Option<(FadingPopup, glib::SourceId)>,
     dismiss_callbacks: Vec<Rc<dyn Fn()>>,
+    dock: glib::WeakRef<ApplicationWindow>,
 }
 
 /// Shared lazy-created transparent full-output overlay backdrop (`namespace = "rusti-popup-backdrop"`).
@@ -377,6 +378,7 @@ impl PopupBackdrop {
                 window: None,
                 closing: None,
                 dismiss_callbacks: Vec::new(),
+                dock: glib::WeakRef::new(),
             })),
         }
     }
@@ -386,11 +388,16 @@ impl PopupBackdrop {
         self.inner.borrow_mut().dismiss_callbacks.push(callback);
     }
 
+    pub(crate) fn link_dock(&self, bar: &ApplicationWindow) {
+        self.inner.borrow().dock.set(Some(bar));
+    }
+
     /// Lazily creates (if needed) and presents the transparent backdrop on `monitor`.
     pub fn show(&self, monitor: Option<&gdk::Monitor>) {
         self.finish_exit();
         let window = {
             let mut inner = self.inner.borrow_mut();
+            inner.dock.set(None);
             if inner.window.is_none() {
                 let win = build_backdrop_window(&inner.app, Rc::clone(&self.inner));
                 inner.window = Some(win);
@@ -425,7 +432,11 @@ impl PopupBackdrop {
     pub(crate) fn dismiss(&self, win: ApplicationWindow) {
         self.finish_exit();
         let ms = crate::motion::exit_duration();
-        if ms == 0 || !win.is_mapped() || !win.is_layer_window() {
+        // The calm dock has already returned to its compact position.
+        // Do not leave a full-screen click shield over the restored icons
+        // while their glyphs fade in. Only the dock has a remaining fade.
+        let instant_return = win.has_css_class("ember-attached") && crate::motion::calm();
+        if instant_return || ms == 0 || !win.is_mapped() || !win.is_layer_window() {
             win.destroy();
             self.hide();
             return;
@@ -540,7 +551,7 @@ fn build_backdrop_window(
     // a newly presented popup. Both captures are weak to avoid a window cycle.
     let state = Rc::downgrade(&inner);
     let source = window.downgrade();
-    let dismiss = Rc::new(move || {
+    let dismiss = Rc::new(move |next: Option<Button>| {
         let state = state.clone();
         let source = source.clone();
         glib::idle_add_local_once(move || {
@@ -558,17 +569,31 @@ fn build_backdrop_window(
             if inner.borrow().window.as_ref() == Some(&win) {
                 PopupBackdrop { inner }.hide();
             }
+            if let Some(target) = next.filter(|b| b.is_mapped() && b.is_sensitive()) {
+                target.emit_clicked();
+            }
         });
     });
     let on_click = dismiss.clone();
-    click.connect_pressed(move |gesture, _n_press, _x, _y| {
+    let state = Rc::downgrade(&inner);
+    click.connect_pressed(move |gesture, _, x, y| {
         gesture.set_state(EventSequenceState::Claimed);
-        on_click();
+        // Only switch between visible menu openers. Never punch a hole in
+        // the overlay, replay a click to a client, launch an app or skip a track.
+        let next = if gesture.current_button() == 1 {
+            state
+                .upgrade()
+                .and_then(|s| s.borrow().dock.upgrade())
+                .and_then(|bar| crate::bar::ember::neighbor_at(&bar, x, y))
+        } else {
+            None
+        };
+        on_click(next);
     });
     window.add_controller(click);
 
     window.connect_close_request(move |_| {
-        dismiss();
+        dismiss(None);
         glib::Propagation::Stop
     });
 
@@ -588,7 +613,7 @@ struct StreamRowWidgets {
     muted_state: Rc<Cell<bool>>,
 }
 
-mod cover;
+pub(crate) mod cover;
 pub(crate) mod pages;
 pub(crate) mod tiles;
 
@@ -618,6 +643,10 @@ struct ControlCenterWidgets {
     history: crate::notifications::History,
     recent_apps: crate::settings::RecentApps,
     history_button: Button,
+    monitor_link: Button,
+    settings_link: Button,
+    displays_link: Button,
+    session_link: Button,
     focus_btn: Button,
     focus_sub: Label,
     privacy_warning: Label,
@@ -1338,7 +1367,10 @@ impl ControlCenterWidgets {
     fn update_time(&self) {
         let now = Local::now();
         self.time.set_label(&now.format("%H:%M").to_string());
-        self.date.set_label(&now.format("%a, %-d %b").to_string());
+        self.date.set_label(&crate::reminders::local_date(
+            now.date_naive(),
+            "%a, %-d %b",
+        ));
     }
 }
 impl ControlCenterPopup {
@@ -1475,16 +1507,29 @@ impl ControlCenterPopup {
         self.inner.borrow().open
     }
 
-    /// Updates the left anchor margin (`bar_width + 10`) after a bar configuration reload.
+    pub(crate) fn follow_dock(&self, bar: &crate::bar::BarWindow, origin: crate::bar::ember::Kind) {
+        let inner = self.inner.borrow();
+        if inner.open
+            && inner.bar_width == 0
+            && let Some(w) = &inner.widgets
+        {
+            bar.follow_dock(&w.window, origin, &inner.backdrop);
+        }
+    }
+
+    /// Repositions the panel after the bar layout changes.
     pub fn set_bar_width(&self, bar_width: u32) {
         let mut inner = self.inner.borrow_mut();
         inner.bar_width = bar_width;
         if let Some(widgets) = &inner.widgets
             && widgets.window.is_layer_window()
         {
-            widgets
-                .window
-                .set_margin(Edge::Left, bar_width as i32 + POPUP_GAP_PX);
+            anchor_panel(&widgets.window, bar_width, true);
+            if let Some(monitor) = widgets.window.monitor() {
+                widgets
+                    .controls
+                    .set_max_content_height(panel_height(&monitor, bar_width));
+            }
         }
     }
 
@@ -1547,7 +1592,7 @@ impl ControlCenterPopup {
             }
             if let Some(w) = &inner.widgets {
                 w.update_time();
-                let height = monitor.map_or(600, |m| (m.geometry().height() - 44).max(1));
+                let height = monitor.map_or(600, |m| panel_height(m, inner.bar_width));
                 w.controls.set_max_content_height(height);
             }
             inner.apply_services(state, max_volume_percent);
@@ -1559,7 +1604,7 @@ impl ControlCenterPopup {
             if let Some(w) = &win
                 && w.is_layer_window()
             {
-                w.set_margin(Edge::Left, inner.bar_width as i32 + POPUP_GAP_PX);
+                anchor_panel(w, inner.bar_width, true);
                 if let Some(mon) = monitor
                     && !w.is_visible()
                 {
@@ -1572,6 +1617,9 @@ impl ControlCenterPopup {
         // Present transparent backdrop BEFORE the popup so the popup always maps on top.
         backdrop.show(monitor);
         if let Some(win) = window {
+            if self.inner.borrow().bar_width == 0 {
+                crate::bar::ember::reveal::prepare_panel(&win);
+            }
             win.present();
         }
     }
@@ -1580,6 +1628,26 @@ impl ControlCenterPopup {
         if let Some(w) = &self.inner.borrow().widgets {
             w.picker.changed(page);
         }
+    }
+
+    // Use the ordinary links so lazy loading, Back focus and the session
+    // confirmation guard remain identical for both entry points.
+    pub(crate) fn open_link(&self, link: crate::bar::SystemLink) {
+        use crate::bar::SystemLink;
+        let button = {
+            let inner = self.inner.borrow();
+            let Some(w) = inner.widgets.as_ref().filter(|_| inner.open) else {
+                return;
+            };
+            match link {
+                SystemLink::Settings => &w.settings_link,
+                SystemLink::Displays => &w.displays_link,
+                SystemLink::Session => &w.session_link,
+                SystemLink::Monitor => &w.monitor_link,
+            }
+            .clone()
+        };
+        button.emit_clicked();
     }
 
     pub(crate) fn show_history(&self, show: bool, state: &ServicesState) {
@@ -1648,6 +1716,51 @@ impl ControlCenterPopup {
     }
 }
 
+fn panel_height(monitor: &gdk::Monitor, sidebar_width: u32) -> i32 {
+    let reserve = if sidebar_width == 0 {
+        crate::bar::ember::ZONE + 2 * POPUP_GAP_PX + 2 // top, bottom and panel borders
+    } else {
+        44
+    };
+    (monitor.geometry().height() - reserve).max(1)
+}
+
+// A zero sidebar width places popups just above the bottom dock.
+fn anchor_panel(win: &ApplicationWindow, width: u32, controls: bool) {
+    let bottom = width == 0;
+    win.set_anchor(Edge::Left, !bottom);
+    win.set_anchor(Edge::Right, bottom);
+    win.set_anchor(Edge::Top, !controls && !bottom);
+    win.set_anchor(Edge::Bottom, controls || bottom);
+    win.set_margin(
+        Edge::Left,
+        if bottom {
+            0
+        } else {
+            width as i32 + POPUP_GAP_PX
+        },
+    );
+    win.set_margin(Edge::Right, if bottom { POPUP_GAP_PX } else { 0 });
+    win.set_margin(
+        Edge::Top,
+        if !controls && !bottom {
+            POPUP_GAP_PX
+        } else {
+            0
+        },
+    );
+    win.set_margin(
+        Edge::Bottom,
+        if bottom {
+            crate::bar::ember::ZONE + POPUP_GAP_PX
+        } else if controls {
+            CONTROL_CENTER_BOTTOM_PX
+        } else {
+            0
+        },
+    );
+}
+
 fn build_control_center_widgets(
     runtime: tokio::runtime::Handle,
     app: &Application,
@@ -1670,10 +1783,7 @@ fn build_control_center_widgets(
         window.set_layer(Layer::Overlay);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_exclusive_zone(-1);
-        window.set_anchor(Edge::Left, true);
-        window.set_anchor(Edge::Bottom, true);
-        window.set_margin(Edge::Left, bar_width as i32 + POPUP_GAP_PX);
-        window.set_margin(Edge::Bottom, CONTROL_CENTER_BOTTOM_PX);
+        anchor_panel(&window, bar_width, true);
     }
 
     attach_escape_and_close_handlers(&window, {
@@ -1737,6 +1847,7 @@ fn build_control_center_widgets(
     desk.connect_clicked(move |_| send_ui_action(&tx, UiAction::Desk(None)));
     let session = Button::from_icon_name("system-shutdown-symbolic");
     session.add_css_class("cc-session-link");
+    session.add_css_class("cc-icon-btn");
     session.set_tooltip_text(Some("Session and devices"));
     let edit = Button::from_icon_name("document-edit-symbolic");
     edit.add_css_class("cc-icon-btn");
@@ -1901,7 +2012,7 @@ fn build_control_center_widgets(
     );
     let (power_link, _, profile_summary) = build_quick_tile(
         "power-profile-balanced-symbolic",
-        "Power",
+        "Power mode",
         "Battery",
         Some("go-next-symbolic"),
     );
@@ -2494,6 +2605,10 @@ fn build_control_center_widgets(
         history,
         recent_apps,
         history_button,
+        monitor_link,
+        settings_link: settings,
+        displays_link,
+        session_link: session,
         focus_btn,
         focus_sub,
         privacy_warning,
@@ -3156,9 +3271,10 @@ impl CalendarInner {
         let now = Local::now();
         let today = (now.year(), now.month(), now.day());
         self.date_sync.reset_to_today(today);
-        widgets
-            .date_label
-            .set_text(&now.format("%A, %d %B %Y").to_string());
+        widgets.date_label.set_text(&crate::reminders::local_date(
+            now.date_naive(),
+            "%A, %d %B %Y",
+        ));
         select_calendar_date(&widgets.calendar, now.year(), now.month0(), now.day());
     }
 
@@ -3167,9 +3283,10 @@ impl CalendarInner {
             return;
         };
         let now = Local::now();
-        widgets
-            .date_label
-            .set_text(&now.format("%A, %d %B %Y").to_string());
+        widgets.date_label.set_text(&crate::reminders::local_date(
+            now.date_naive(),
+            "%A, %d %B %Y",
+        ));
         let today = (now.year(), now.month(), now.day());
         if self.date_sync.on_clock_tick(today) {
             select_calendar_date(&widgets.calendar, now.year(), now.month0(), now.day());
@@ -3229,16 +3346,24 @@ impl CalendarPopup {
         self.inner.borrow().open
     }
 
-    /// Updates the left anchor margin (`bar_width + 10`) after a bar configuration reload.
+    pub(crate) fn follow_dock(&self, bar: &crate::bar::BarWindow) {
+        let inner = self.inner.borrow();
+        if inner.open
+            && inner.bar_width == 0
+            && let Some(w) = &inner.widgets
+        {
+            bar.follow_dock(&w.window, crate::bar::ember::Kind::System, &inner.backdrop);
+        }
+    }
+
+    /// Repositions the panel after the bar layout changes.
     pub fn set_bar_width(&self, bar_width: u32) {
         let mut inner = self.inner.borrow_mut();
         inner.bar_width = bar_width;
         if let Some(widgets) = &inner.widgets
             && widgets.window.is_layer_window()
         {
-            widgets
-                .window
-                .set_margin(Edge::Left, bar_width as i32 + POPUP_GAP_PX);
+            anchor_panel(&widgets.window, bar_width, false);
         }
     }
 
@@ -3289,7 +3414,18 @@ impl CalendarPopup {
             if let Some(w) = &win
                 && w.is_layer_window()
             {
-                w.set_margin(Edge::Left, inner.bar_width as i32 + POPUP_GAP_PX);
+                anchor_panel(w, inner.bar_width, false);
+                if let Some(mon) = monitor
+                    && let Some(viewport) = w.child().and_downcast::<gtk4::ScrolledWindow>()
+                {
+                    let available = panel_height(mon, inner.bar_width);
+                    if available < 530 {
+                        w.add_css_class("calendar-compact");
+                    } else {
+                        w.remove_css_class("calendar-compact");
+                    }
+                    viewport.set_max_content_height(available);
+                }
                 if let Some(mon) = monitor
                     && !w.is_visible()
                 {
@@ -3302,6 +3438,9 @@ impl CalendarPopup {
         // Present transparent backdrop BEFORE the popup so the popup always maps on top.
         backdrop.show(monitor);
         if let Some(win) = window {
+            if self.inner.borrow().bar_width == 0 {
+                crate::bar::ember::reveal::prepare_panel(&win);
+            }
             win.present();
         }
     }
@@ -3337,7 +3476,12 @@ fn build_calendar_widgets(
         .build();
     window.set_title(Some("Rusti Calendar"));
     window.add_css_class("rusti-calendar");
-    window.set_default_size(CALENDAR_WIDTH_PX, -1);
+    let width = if bar_width == 0 {
+        350
+    } else {
+        CALENDAR_WIDTH_PX
+    };
+    window.set_default_size(width, -1);
 
     if gtk4_layer_shell::is_supported() {
         window.init_layer_shell();
@@ -3345,10 +3489,7 @@ fn build_calendar_widgets(
         window.set_layer(Layer::Overlay);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_exclusive_zone(-1);
-        window.set_anchor(Edge::Left, true);
-        window.set_anchor(Edge::Top, true);
-        window.set_margin(Edge::Left, bar_width as i32 + POPUP_GAP_PX);
-        window.set_margin(Edge::Top, POPUP_GAP_PX);
+        anchor_panel(&window, bar_width, false);
     }
 
     attach_escape_and_close_handlers(&window, {
@@ -3363,7 +3504,7 @@ fn build_calendar_widgets(
     let root = GtkBox::new(Orientation::Vertical, 8);
     root.add_css_class("calendar-root");
     root.add_css_class("rusti-popup");
-    root.set_size_request(CALENDAR_WIDTH_PX, -1);
+    root.set_size_request(width, -1);
 
     let header = GtkBox::new(Orientation::Horizontal, 6);
     let date_label = Label::new(None);
@@ -3397,7 +3538,18 @@ fn build_calendar_widgets(
     root.append(&header);
     root.append(&calendar);
     let view = crate::reminders::View::attach(reminders, &root, &calendar);
-    window.set_child(Some(&root));
+    if bar_width == 0 {
+        let scroll = gtk4::ScrolledWindow::builder()
+            .child(&root)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .vscrollbar_policy(gtk4::PolicyType::Automatic)
+            .propagate_natural_height(true)
+            .max_content_height(600)
+            .build();
+        window.set_child(Some(&scroll));
+    } else {
+        window.set_child(Some(&root));
+    }
 
     CalendarWidgets {
         _reminders: view,
@@ -3477,7 +3629,11 @@ impl TrayMenuHost {
         let popover = Popover::new();
         popover.set_has_arrow(false);
         popover.set_autohide(true);
-        popover.set_position(PositionType::Right);
+        popover.set_position(if stable_parent.has_css_class("ember-stage") {
+            PositionType::Top
+        } else {
+            PositionType::Right
+        });
         popover.add_css_class("rusti-tray-menu");
 
         let rendered_count =
@@ -3678,6 +3834,9 @@ pub(crate) fn attach_escape_and_close_handlers(
             return glib::Propagation::Stop;
         }
         if key == gdk::Key::Escape {
+            if let Some(win) = ctrl.widget().filter(|w| w.has_css_class("ember-key-visit")) {
+                win.add_css_class("ember-escape");
+            }
             close_for_key();
             glib::Propagation::Stop
         } else {

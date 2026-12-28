@@ -21,7 +21,9 @@ pub(crate) fn apply(config: AnimationConfig, mut stylesheet: String) -> String {
             settings.reset_property("gtk-enable-animations");
         }
     }
-    stylesheet.push_str(&css(config));
+    if duration() > 0 {
+        stylesheet.push_str(&css(config));
+    }
     stylesheet
 }
 
@@ -57,6 +59,14 @@ const fn shorter(ms: u32) -> u32 {
 
 pub(crate) fn exit_duration() -> u32 {
     shorter(duration())
+}
+
+pub(crate) fn calm() -> bool {
+    duration() > 0 && CONFIG.get().intensity <= 50
+}
+
+pub(crate) fn strength() -> f64 {
+    f64::from(CONFIG.get().intensity) / 100.
 }
 
 /// Generates GTK4 motion keyframes and transitions for `config`, returning an empty
@@ -130,6 +140,8 @@ pub(crate) fn css(config: AnimationConfig) -> String {
 .rusti-widget-dashboard.leaving .rusti-popup {{ animation: rusti-fade-out {out}ms ease-in forwards; }}
 .rusti-control-center.leaving .rusti-popup {{ animation: rusti-panel-out {out}ms ease-in forwards; }}
 .rusti-launcher.leaving .palette {{ animation: rusti-palette-out {out}ms ease-in forwards; }}
+window.ember-attached .rusti-popup, window.ember-attached .palette,
+window.ember-attached.leaving .rusti-popup, window.ember-attached.leaving .palette {{ animation: none; }}
 .rusti-osd-surface.leaving .rusti-osd {{ animation: rusti-osd-out {out}ms ease-in forwards; }}
 .rusti-bar .workspace {{ transition: background-color {ms}ms ease-out, box-shadow {ms}ms ease-out, color {ms}ms ease-out; }}
 .rusti-bar .workspace.urgent {{ transition: none; }}
@@ -138,11 +150,65 @@ pub(crate) fn css(config: AnimationConfig) -> String {
 .rusti-bar .dock-item {{ transition: background-color {ms}ms ease-out, box-shadow {ms}ms ease-out, color {ms}ms ease-out; }}
 .rusti-bar .status-btn, .rusti-bar .notification-badge, .rusti-bar .custom-widget {{ transition: background-color {ms}ms ease-out, color {ms}ms ease-out; }}
 .rusti-bar .pill-btn {{ transition: background-color {ms}ms ease-out, box-shadow {ms}ms ease-out, color {ms}ms ease-out; }}
+/* Alternate names restart the incoming label even on consecutive changes.
+   Never retain an outgoing title or scale its text. */
+@keyframes ink-label-a {{
+    from {{ transform: translateY({label_y}px); opacity: {label_alpha}; }}
+    to {{ transform: translateY(0px); opacity: 1; }}
+}}
+@keyframes ink-label-b {{
+    from {{ transform: translateY({label_y}px); opacity: {label_alpha}; }}
+    to {{ transform: translateY(0px); opacity: 1; }}
+}}
+.rusti-ember label.ink-change-a {{ animation: ink-label-a {ms}ms ease-out; }}
+.rusti-ember label.ink-change-b {{ animation: ink-label-b {ms}ms ease-out; }}
+/* Ink surfaces retain their hit boxes. Only glyphs move under the pointer. */
+/* Restore the final shadow in a single paint. Tweening it would keep
+   rendering the full blurred surface long after the card stops moving. */
+.rusti-ember .ember-card {{
+    transition: border-radius {radius_ms}ms ease-out;
+}}
+.rusti-ember .ember-card:hover {{
+    box-shadow: inset 0 1px 0 alpha(@rusti_fg,0.49), inset 0 0 0 1px alpha(@rusti_accent,0.53),
+        inset 0 -1px 0 alpha(@rusti_accent,0.18), 0 3px 9px rgba(6,5,21,0.21);
+}}
+/* Moving cards keep both glass gradients but need only one sharp rim. */
+.rusti-ember .ember-stage.in-motion .ember-card {{
+    box-shadow: inset 0 0 0 1px alpha(@rusti_fg,0.29);
+}}
+.rusti-ember .ember-card button:not(.urgent), .ember-menu-body button {{
+    transition: background-color {out}ms ease-out, color {out}ms ease-out, box-shadow {ms}ms ease-out;
+}}
+.rusti-ember .dock-item image, .rusti-ember .ember-launch image,
+.rusti-ember .ember-media-key > image, .rusti-ember .ember-forecast image {{
+    transition: transform {ms}ms cubic-bezier(0.21,0.85,0.22,1), background-color {out}ms ease-out;
+}}
+.rusti-ember .dock-item:hover image, .rusti-ember .ember-launch:hover image,
+.rusti-ember .dock-item:focus-visible image, .rusti-ember .ember-launch:focus-visible image {{
+    transform: translateY(-{lift_icon}px) scale({hover});
+}}
+.rusti-ember .ember-media-key:hover > image, .rusti-ember button:hover .ember-forecast image {{
+    transform: translateY(-{nudge}px);
+}}
+.rusti-ember .dock-item:active image, .rusti-ember .ember-launch:active image,
+.rusti-ember .ember-media-key:active > image, .rusti-ember button:active .ember-forecast image {{
+    transform: translateY({nudge}px) scale({press});
+    transition-duration: {tap}ms;
+}}
+.rusti-ember .dock-item.dragging image, .rusti-ember .dock-item.drop-before image,
+.rusti-ember .dock-item.drop-after image {{ transform: none; transition: none; }}
 .rusti-control-center .cc-toggle, .rusti-control-center .cc-sink-item {{ transition: background-color {ms}ms ease-out, color {ms}ms ease-out; }}
 .rusti-launcher .source, .rusti-launcher .result {{ transition: background-color {ms}ms ease-out, box-shadow {ms}ms ease-out, color {ms}ms ease-out; }}
 "#,
         slide = 18.0 * amount,
         rise = 10.0 * amount,
+        label_y = 5.0 * amount,
+        label_alpha = 1.0 - 0.6 * amount,
+        radius_ms = if config.intensity <= 50 { 0 } else { ms },
+        lift_icon = 2.5 * amount,
+        nudge = 1.5 * amount,
+        press = 1.0 - 0.07 * amount,
+        tap = ms / 3,
         hover = 1.0 + 0.1 * amount
     )
 }
@@ -162,7 +228,9 @@ mod tests {
         assert!(sheet.contains(".rusti-bar .workspace { transition: background-color 178ms"));
         assert!(sheet.contains("translateX(-9px)"));
         assert!(sheet.contains("translateY(5px)"));
-        assert_eq!(sheet.matches("scale(").count(), 1);
+        assert!(sheet.contains("translateY(-1.25px) scale(1.05)"));
+        assert!(sheet.contains("translateY(0.75px) scale(0.965)"));
+        assert!(sheet.contains("transition-duration: 59ms;"));
         assert!(sheet.contains(".dock-item:hover image { transform: scale(1.05); }"));
         assert!(!sheet.contains("width:") && !sheet.contains("infinite"));
         cfg.enabled = false;

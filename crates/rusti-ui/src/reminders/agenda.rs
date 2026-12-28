@@ -149,6 +149,21 @@ fn dot(source: usize) -> gtk4::DrawingArea {
 }
 
 impl Agenda {
+    // No names, titles or floating all-day dates in the dock.
+    pub(super) fn minutes_until(&self, now: i64) -> Option<i64> {
+        if !(0..=3600).contains(&now.saturating_sub(self.synced.timestamp())) {
+            return None;
+        }
+        self.events
+            .iter()
+            .filter(|e| self.hidden.get() & (1u32 << e.source) == 0)
+            .filter_map(|e| e.start)
+            .map(|t| t.saturating_sub(now))
+            .filter(|delta| (1..=900).contains(delta))
+            .min()
+            .map(|s| (s + 59) / 60)
+    }
+
     pub(super) fn next(&self, now: DateTime<Local>) -> Option<String> {
         let day = now.date_naive();
         let e = self
@@ -232,6 +247,7 @@ impl Agenda {
                                 old | mask
                             });
                         }
+                        view.controller.refresh_countdown();
                         view.render();
                     }
                 });
@@ -286,7 +302,7 @@ impl Agenda {
                 .label(&e.title)
                 .xalign(0.)
                 .hexpand(true)
-                .max_width_chars(17)
+                .max_width_chars(28)
                 .ellipsize(pango::EllipsizeMode::End)
                 .build();
             title.set_tooltip_text(Some(&e.title));
@@ -327,7 +343,7 @@ impl Agenda {
             root.append(
                 &ScrolledWindow::builder()
                     .hscrollbar_policy(PolicyType::Never)
-                    .max_content_height(105)
+                    .max_content_height(112)
                     .propagate_natural_height(true)
                     .child(&list)
                     .build(),
@@ -340,6 +356,59 @@ impl Agenda {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn countdown_ignores_all_day_hidden_running_and_old_events() {
+        let t = 1_800_000_000;
+        let bytes = serde_json::to_vec(&serde_json::json!([
+            t,
+            [
+                [
+                    "Team",
+                    [
+                        [t - 10, t + 120, "running"],
+                        [t + 961, t + 1500, "later"],
+                        ["2027-01-16", "2027-01-17", "all day"]
+                    ]
+                ],
+                ["Home", [[t + 60, t + 90, "first"]]]
+            ]
+        ]))
+        .expect("fixture");
+        let a = parse(&bytes).expect("valid");
+        assert_eq!(a.minutes_until(t - 1), None);
+        assert_eq!(a.minutes_until(t), Some(1));
+        a.hidden.set(2);
+        assert_eq!(a.minutes_until(t), None);
+        a.hidden.set(0);
+        assert_eq!(a.minutes_until(t + 60), None);
+        assert_eq!(a.minutes_until(t + 61), Some(15));
+        assert_eq!(a.minutes_until(t + 961), None);
+        let mut a = a;
+        a.synced = local(t - 3601).expect("valid");
+        assert_eq!(a.minutes_until(t), None);
+    }
+
+    #[test]
+    fn countdown_crosses_midnight_past_floating_all_day_events() {
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 27, 23, 50, 0)
+            .single()
+            .expect("local");
+        let t = now.timestamp();
+        let data = serde_json::to_vec(&serde_json::json!([
+            t,
+            [
+                ["2026-12-28", "2026-12-29", "All day"],
+                [t + 900, t + 1500, "Private meeting"]
+            ]
+        ]))
+        .expect("fixture");
+        let a = parse(&data).expect("agenda");
+        assert_eq!(a.minutes_until(t), Some(15));
+        assert_eq!(a.minutes_until(t + 600), Some(5));
+        assert_eq!(a.minutes_until(t + 900), None);
+    }
 
     #[test]
     fn next_start_skips_running_and_compares_all_sources() {

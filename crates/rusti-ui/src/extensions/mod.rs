@@ -240,8 +240,12 @@ impl Extensions {
             (vec![], vec![])
         };
         for (_, bar) in bars.iter_mut() {
-            bar.extensions
-                .update(if bar_visible { &strip } else { &[] });
+            if bar
+                .extensions
+                .update(if bar_visible { &strip } else { &[] })
+            {
+                bar.fit_apps_panel();
+            }
         }
         self.desktop.update(target.map(|i| &bars[i]), cards);
     }

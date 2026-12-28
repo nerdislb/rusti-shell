@@ -10,7 +10,7 @@ pub(crate) const CONTROLS: &[(Control, &str)] = &[
     (Control::Wifi, "Wi-Fi"),
     (Control::Bluetooth, "Bluetooth"),
     (Control::Quiet, "Quiet mode"),
-    (Control::Power, "Power"),
+    (Control::Power, "Power mode"),
     (Control::Caffeine, "Caffeine"),
     (Control::LidAwake, "Lid Awake"),
     (Control::Microphone, "Microphone"),

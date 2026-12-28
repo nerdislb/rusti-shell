@@ -27,11 +27,26 @@ struct Slot {
     config: WidgetConfig,
     generation: u64,
     last: Option<WidgetData>,
+    received_at: Option<i64>,
     producer: Option<JoinHandle<()>>,
     action: Option<JoinHandle<()>>,
 }
 
 impl Slot {
+    fn accept(&mut self, id: &str, data: WidgetData) -> bool {
+        // Even identical reports are heartbeats. Keep this on the producer
+        // slot so rebuilding a bar cannot make a silent stream appear fresh.
+        if id == "ai-usage" && self.config.stream {
+            self.received_at = Some(chrono::Utc::now().timestamp());
+        }
+        let data = self.display_data(id, data);
+        if self.last.as_ref() == Some(&data) {
+            return false;
+        }
+        self.last = Some(data);
+        true
+    }
+
     // The existing helper has no panel for zero or failed checks. Give those
     // two states a local retry affordance, without extending the IPC protocol.
     fn display_data(&self, id: &str, mut data: WidgetData) -> WidgetData {
@@ -136,6 +151,7 @@ impl Hub {
                     config: cfg.clone(),
                     generation,
                     last: None,
+                    received_at: None,
                     producer,
                     action: None,
                 },
@@ -210,7 +226,7 @@ impl Hub {
         {
             return Err("update check in progress");
         }
-        slot.last = Some(slot.display_data(id, data));
+        slot.accept(id, data);
         Ok(())
     }
 
@@ -221,11 +237,45 @@ impl Hub {
         if slot.generation != update.generation {
             return false;
         }
-        let data = slot.display_data(&update.id, update.data);
-        if slot.last.as_ref() == Some(&data) {
+        slot.accept(&update.id, update.data)
+    }
+
+    /// The helper polls every five minutes. Allow two polls plus a minute
+    /// for the provider timeouts. Wall time includes laptop suspend.
+    pub fn expire_ai_usage(&mut self, now: i64) -> bool {
+        let Some(slot) = self.slots.get_mut("ai-usage") else {
+            return false;
+        };
+        let (Some(received), Some(data)) = (slot.received_at, slot.last.as_mut()) else {
+            return false;
+        };
+        if (0..660).contains(&now.saturating_sub(received)) {
             return false;
         }
-        slot.last = Some(data);
+        slot.received_at = None;
+        data.class = "stale".into();
+        data.text = "AI?".into();
+        data.tooltip = "AI limits · Awaiting update".into();
+        data.percent = None;
+        data.icon.clear();
+        if let Some(panel) = &mut data.panel {
+            panel.state = WidgetPanelState::Stale;
+            panel.warning.clear();
+            panel.subtitle = "Awaiting update".into();
+            for section in &mut panel.sections {
+                if section.state == WidgetPanelState::Unavailable {
+                    continue;
+                }
+                section.state = WidgetPanelState::Stale;
+                section.summary.clear();
+                for meter in &mut section.meters {
+                    meter.state = WidgetPanelState::Stale;
+                    meter.percent = None;
+                    meter.reset_at = None;
+                    meter.detail.clear();
+                }
+            }
+        }
         true
     }
 
@@ -259,6 +309,8 @@ impl Hub {
 fn command(argv: &[String]) -> Command {
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..])
+        // Older widget parsers reject unknown fields, including reset_at.
+        .env("RUSTI_WIDGET_RESET_AT", "1")
         .kill_on_drop(true)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -379,6 +431,49 @@ mod tests {
         cfg.bar.start.push(ModuleId::Widget(id.clone()));
         cfg.widgets.insert(id, WidgetConfig::default());
         cfg
+    }
+
+    #[tokio::test]
+    async fn silent_quota_stream_expires_once_and_recovers_on_identical_input() {
+        let config: Config = toml::from_str(
+            "[bar]\nstart=['widget:ai-usage']\n[widgets.ai-usage]\nstream=true\ncommand=['/usr/bin/sleep','60']"
+        ).expect("config");
+        let (mut hub, _) = Hub::new(Handle::current(), &config);
+        let id = "ai-usage";
+        let generation = hub.slots[id].generation;
+        let data = WidgetData::parse(
+            r#"{
+            "text":"97%", "class":"critical", "percent":97,
+            "panel":{"title":"AI","warning":"low","state":"critical","sections":[
+                {"title":"Grok","state":"critical","meters":[
+                    {"label":"Weekly","percent":97,"state":"critical"}]}]}
+        }"#,
+        )
+        .expect("reading");
+        let report = |generation| Update {
+            id: id.into(),
+            generation,
+            data: data.clone(),
+        };
+        assert!(hub.receive(report(generation)));
+        hub.slots.get_mut(id).expect("AI slot").received_at = Some(100);
+        assert!(!hub.receive(report(generation + 1)));
+        assert_eq!(hub.slots[id].received_at, Some(100));
+        assert!(!hub.receive(report(generation)));
+        let t = hub.slots[id].received_at.expect("heartbeat");
+        assert!(t > 100);
+        assert!(!hub.expire_ai_usage(t + 659));
+        assert!(hub.expire_ai_usage(t + 660));
+        assert!(!hub.expire_ai_usage(t + 720));
+        let cached = hub.get(id).expect("cached");
+        assert_eq!(cached.class, "stale");
+        let panel = cached.panel.as_ref().expect("panel");
+        assert!(panel.warning.is_empty());
+        assert_eq!(panel.sections[0].state, WidgetPanelState::Stale);
+        assert_eq!(panel.sections[0].meters[0].percent, None);
+        assert!(hub.receive(report(generation)));
+        assert_eq!(hub.get(id), Some(&data));
+        assert!(hub.expire_ai_usage(t - 1));
     }
 
     #[tokio::test]

@@ -180,6 +180,11 @@ XML = '''
       <arg type="s" name="name" direction="in"/>
       <arg type="u" name="brightness" direction="in"/>
     </method>
+    <property name="Active" type="b" access="read"/>
+    <property name="LockedHint" type="b" access="read"/>
+  </interface>
+  <interface name="org.freedesktop.login1.Manager">
+    <method name="GetSession"><arg type="s" direction="in"/><arg type="o" direction="out"/></method>
   </interface>
 </node>
 '''
@@ -219,13 +224,28 @@ def main():
         atomic_write(dev_dir / "brightness", f"{int(value)}\\n")
         invocation.return_value(None)
 
-    conn.register_object(
-        "/org/freedesktop/login1/session/auto",
-        info.interfaces[0],
-        on_method_call,
-        None,
-        None,
-    )
+    session = "/org/freedesktop/login1/session/auto"
+
+    def get_session(_conn, _sender, _path, _iface, method, params, invocation):
+        assert method == "GetSession" and params.unpack() == ("ember-test",)
+        invocation.return_value(GLib.Variant("(o)", (session,)))
+
+    def check_lock():
+        nonlocal locked
+        now = Path("locked").exists()
+        if now != locked:
+            locked = now
+            conn.emit_signal(None, session, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                             GLib.Variant("(sa{sv}as)", ("org.freedesktop.login1.Session",
+                                                         {"LockedHint": GLib.Variant("b", now)}, [])))
+        return True
+
+    locked = False
+    if os.environ.get("XDG_SESSION_ID") == "ember-test":
+        conn.register_object("/org/freedesktop/login1", info.interfaces[1], get_session, None, None)
+        GLib.timeout_add(15, check_lock)
+    conn.register_object(session, info.interfaces[0], on_method_call,
+                         lambda *args: GLib.Variant("b", args[-1] == "Active" or locked), None)
     loop = GLib.MainLoop()
 
     def on_acquired(_conn, _name):

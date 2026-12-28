@@ -306,6 +306,15 @@ impl WidgetDashboardPopup {
         self.inner.borrow().open_widget_id.is_some()
     }
 
+    pub(crate) fn follow_dock(&self, bar: &crate::bar::BarWindow) {
+        let inner = self.inner.borrow();
+        if inner.bar_width == 0
+            && let Some(w) = &inner.widgets
+        {
+            bar.follow_dock(&w.window, crate::bar::ember::Kind::Apps, &inner.backdrop);
+        }
+    }
+
     /// Updates the left anchor margin (`bar_width + 8`) after a bar configuration reload.
     pub fn set_bar_width(&self, bar_width: u32) {
         let window = {
@@ -316,6 +325,13 @@ impl WidgetDashboardPopup {
         if let Some(win) = window
             && win.is_layer_window()
         {
+            win.set_anchor(Edge::Right, false);
+            win.set_anchor(Edge::Bottom, false);
+            win.set_margin(Edge::Right, 0);
+            win.set_margin(Edge::Bottom, 0);
+            win.set_anchor(Edge::Left, true);
+            win.set_anchor(Edge::Top, true);
+            win.set_margin(Edge::Top, POPUP_GAP_PX);
             win.set_margin(Edge::Left, bar_width as i32 + POPUP_GAP_PX);
         }
     }
@@ -400,6 +416,9 @@ impl WidgetDashboardPopup {
         if !was_open {
             // Present transparent backdrop BEFORE the popup so the popup always maps on top.
             backdrop.show(monitor);
+            if bar_width == 0 {
+                crate::bar::ember::reveal::prepare_panel(win);
+            }
             win.present();
         }
     }
@@ -642,7 +661,7 @@ fn build_state_badge(text: &str, state: WidgetPanelState) -> Label {
     badge
 }
 
-fn provider_logo(id: &str, title: &str) -> Option<&'static [u8]> {
+pub(crate) fn provider_logo(id: &str, title: &str) -> Option<&'static [u8]> {
     match (id, title) {
         ("ai-usage", "Claude (Anthropic)") => {
             Some(include_bytes!("widget_dashboard/logos/claude.png"))

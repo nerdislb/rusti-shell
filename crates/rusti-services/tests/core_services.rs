@@ -617,6 +617,7 @@ fn test_services_state_apply_event_tracks_changes() {
     let metrics = SystemMetrics {
         cpu_percent: 24,
         mem_percent: 61,
+        ..Default::default()
     };
     assert!(state.apply_event(ServiceEvent::Metrics(metrics)));
     assert!(!state.apply_event(ServiceEvent::Metrics(metrics)));

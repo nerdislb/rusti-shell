@@ -129,6 +129,12 @@ def verify_fixtures_only():
         .replace("{alpha}", "0.15")
         .replace("{rise}", "10.0")
         .replace("{hover}", "1.1")
+        .replace("{nudge}", "1.5")
+        .replace("{lift_icon}", "2.5")
+        .replace("{label_y}", "5.0")
+        .replace("{label_alpha}", "0.4")
+        .replace("{tap}", "50")
+        .replace("{press}", "0.93")
     )
     for mode, extra in (("reduced-motion", ""), ("motion-enabled", rendered_motion)):
         combined = f"{tokens}\n\n{rendered_defaults}\n{palette_css}\n{access_css}\n{style_css}\n{extra}\n"

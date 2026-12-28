@@ -41,6 +41,7 @@ pub(crate) struct Profiles {
     reveal: bool,
     pub focus: bool,
     pub deadline: Option<Instant>,
+    pub focus_duration: Option<Duration>,
 }
 
 fn parse(data: &[u8]) -> Result<Vec<Rule>, &'static str> {
@@ -181,6 +182,7 @@ impl Profiles {
         }
         let duration = minutes.map(|m| Duration::from_secs(u64::from(m) * 60));
         self.focus = enabled.unwrap_or(!self.focus);
+        self.focus_duration = duration;
         self.deadline = duration.map(|d| Instant::now() + d);
         Ok(duration)
     }

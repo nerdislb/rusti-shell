@@ -676,10 +676,30 @@ pub struct GroupConfig {
     pub collapsed: bool,
 }
 
-/// Left vertical bar geometry and module layout configuration.
+/// Keep the original left bar as the default for existing configurations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BarLayout {
+    #[default]
+    Left,
+    EmberSlim,
+}
+
+/// An explicit public forecast point. No automatic location lookup.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForecastLocation {
+    pub city: String,
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+/// Bar geometry and module layout configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BarConfig {
+    pub layout: BarLayout,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weather: Option<ForecastLocation>,
     #[serde(deserialize_with = "deserialize_bar_width")]
     pub width: u32,
     #[serde(deserialize_with = "deserialize_bar_opacity")]
@@ -691,6 +711,11 @@ pub struct BarConfig {
 }
 
 impl BarConfig {
+    #[must_use]
+    pub const fn ember(&self) -> bool {
+        matches!(self.layout, BarLayout::EmberSlim)
+    }
+
     /// Minimum allowed bar width in logical pixels.
     pub const MIN_WIDTH: u32 = 24;
     /// Maximum allowed bar width in logical pixels.
@@ -716,6 +741,8 @@ impl BarConfig {
 impl Default for BarConfig {
     fn default() -> Self {
         Self {
+            layout: BarLayout::default(),
+            weather: None,
             width: Self::DEFAULT_WIDTH,
             opacity: Self::DEFAULT_OPACITY,
             start: vec![ModuleId::Clock, ModuleId::Workspaces],

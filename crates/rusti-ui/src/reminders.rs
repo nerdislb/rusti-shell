@@ -16,6 +16,21 @@ use std::{
 use store::{Change, Items};
 use tokio::runtime::Handle;
 
+// Match GtkCalendar's language without changing the process locale.
+pub(crate) fn local_date(date: NaiveDate, format: &str) -> String {
+    glib::DateTime::from_local(
+        date.year(),
+        date.month() as i32,
+        date.day() as i32,
+        12,
+        0,
+        0.,
+    )
+    .and_then(|d| d.format(format))
+    .map(|s| s.to_string())
+    .unwrap_or_else(|_| date.format(format).to_string())
+}
+
 pub(crate) struct Controller {
     runtime: Handle,
     client: NotificationClient,
@@ -352,7 +367,7 @@ impl View {
             return;
         };
         self.heading
-            .set_text(&format!("Reminders  ·  {}", date.format("%a, %d %b")));
+            .set_text(&format!("Reminders  ·  {}", local_date(date, "%a, %d %b")));
         self.calendar.clear_marks();
         if let Some(data) = self.agenda.borrow().as_ref() {
             data.render(&self.cloud_list, &self.calendar, date);

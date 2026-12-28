@@ -1,0 +1,181 @@
+window.rusti-ember, .ember-stage { background: transparent; padding: 0; border: 0; box-shadow: none; }
+.ember-card {
+  border-radius: 16px;
+  color: @rusti_fg;
+  box-shadow: inset 0 1px 0 alpha(@rusti_fg,0.43),
+              inset 0 0 0 1px alpha(@rusti_fg,0.22),
+              inset 0 -1px 0 alpha(@rusti_accent,0.19),
+              0 3px 9px rgba(6,5,21,0.18);
+}
+.ember-card.expanded { border-radius: 21px; }
+/* Native surfaces carry the controls. The growing card owns the outline. */
+window.ember-attached .rusti-popup, window.ember-attached .palette {
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    border-radius: 21px;
+}
+popover.ember-menu > contents {
+    padding: 0;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+}
+.ember-menu-body {
+    color: @rusti_fg;
+    border: 1px solid alpha(@rusti_fg,0.21);
+    box-shadow: inset 0 1px 0 alpha(@rusti_fg,0.28);
+    border-radius: 16px;
+    padding: 7px;
+}
+.ember-button, .rusti-ember .dock-item, .rusti-ember .notification-badge, .ember-extras button, .ember-capture button {
+  background: transparent; border: none; padding: 0; margin: 0; box-shadow: none;
+  color: @rusti_fg; min-width: 30px; min-height: 30px; border-radius: 8px;
+}
+.ember-button:hover, .rusti-ember .dock-item:hover, .ember-extras button:hover, .ember-capture button:hover { background-color: #ffffff22; }
+.ember-button:active, .ember-extras button.active { background: alpha(@rusti_accent,0.18); color: @rusti_accent; }
+.ember-desk { padding: 14px 16px; }
+.ember-title { font-size: 21px; font-weight: 650; }
+.ember-muted { color: @rusti_muted; font-size: 14px; }
+.ember-command { min-height: 37px; padding: 0 9px; font-weight: 550; font-size: 15px; background: #ffffff0f; }
+.ember-command.active, .ember-capture button { color: @rusti_accent; background: alpha(@rusti_accent,0.13); }
+button.ember-search { margin-right: 2px; color: @rusti_accent; background: alpha(@rusti_accent,0.10); }
+button.ember-updates { min-width: 32px; min-height: 38px; }
+button.ember-updates.has-count image { margin-top: 10px; }
+.ember-updates .update-count {
+  min-width: 14px; min-height: 14px; border-radius: 8px; padding: 0 2px;
+  font-size: 10px; font-weight: 700; font-feature-settings: "tnum";
+  color: @rusti_bg; background-color: @rusti_accent;
+}
+.ember-updates.unavailable .update-count { background-color: @rusti_warning; }
+.ember-extras button.widget-updates.state-new { color: @rusti_accent; background: alpha(@rusti_accent,0.12); }
+.ember-extras button.widget-updates.state-unavailable { color: @rusti_warning; }
+.ember-apps { padding: 0 6px 0 7px; }
+.ember-apps separator { background-color: alpha(@rusti_fg,0.22); margin-left: 2px; }
+button.ember-launch { background: linear-gradient(145deg,mix(@rusti_accent,@rusti_fg,0.28),@rusti_accent); box-shadow: inset 0 0 0 1px #ffffff46; color: @rusti_bg; }
+/* Keep the opaque gradient under the glyph throughout hover and press. */
+button.ember-launch:hover { box-shadow: inset 0 0 0 1px #ffffff90; }
+button.ember-launch:active {
+    background: linear-gradient(145deg,mix(@rusti_accent,@rusti_fg,0.28),@rusti_accent);
+    box-shadow: inset 0 0 0 2px #ffffff70;
+    color: @rusti_bg;
+}
+.rusti-ember .dock-item { min-width: 34px; min-height: 38px; }
+.rusti-ember .dock-item.running { box-shadow: inset 0 -2px alpha(@rusti_muted,0.55); }
+.rusti-ember .dock-item.focused { box-shadow: inset 0 -2px @rusti_accent; background-color: alpha(@rusti_accent,0.10); }
+.rusti-ember .dock-item.dragging { opacity: 0.5; }
+.rusti-ember .dock-item.drop-before { box-shadow: inset 2px 0 @rusti_accent; }
+.rusti-ember .dock-item.drop-after { box-shadow: inset -2px 0 @rusti_accent; }
+.rusti-ember .dock-count-badge, .rusti-ember .notification-badge { background: @rusti_accent; border-radius: 10px; font-size: 12px; font-weight: 700; color: @rusti_bg; }
+.rusti-ember .dock-count-badge { padding: 0 4px; }
+.ember-capture { padding: 6px 8px; color: @rusti_accent; }
+.ember-capture .recording-indicator { background: #f4554d; font-size: 11px; color: #ffffff; }
+button.ember-page-link { padding: 0 8px; color: @rusti_accent; font-size: 13px; font-weight: 580; }
+.ember-tool { padding: 0 5px; font-size: 13px; font-weight: 550; }
+/* The window list must fit a single 37px row even with a large theme slider. */
+.ember-window-list scrollbar.vertical trough { margin: 0; }
+.ember-window-list scrollbar.vertical slider { min-height: 24px; }
+.ember-extras { font-size: 11px; }
+.ember-extras button { min-width: 30px; min-height: 36px; background: #ffffff0d; }
+.ember-extras button.tray-btn { min-width: 32px; min-height: 32px; background: transparent; }
+.ember-extras button.tray-btn:hover { background-color: #ffffff22; }
+.ember-extras scrollbar.horizontal, .ember-extras scrollbar.horizontal trough {
+  background: transparent; margin: 0; padding: 0; border: 0; min-height: 8px;
+}
+.ember-extras scrollbar.horizontal slider {
+  margin: 2px 0; padding: 0; border: 0; min-height: 4px;
+  background: alpha(@rusti_fg,0.28); border-radius: 3px;
+}
+.ember-extras scrollbar.horizontal:hover slider { background: @rusti_accent; }
+.ember-extras button.pill-active { color: @rusti_accent; background: alpha(@rusti_accent,0.12); }
+.ember-extras .metrics-box { font-size: 10px; }
+.rusti-ember button:focus-visible { outline: 2px solid @rusti_accent; outline-offset: -2px; }
+
+.load-cpu { color: mix(@rusti_accent,@rusti_fg,0.12); }
+.load-ram { color: mix(@rusti_accent,#70e1db,0.75); }
+.load-meter.high, .load-tile.high { color: @rusti_warning; }
+.load-value { font-size: 13px; font-feature-settings: "tnum"; font-weight: 650; color: @rusti_fg; }
+.load-meter.high .load-value { color: @rusti_warning; }
+.load-tile {
+  background: linear-gradient(140deg,alpha(@rusti_fg,0.073),alpha(@rusti_fg,0.027));
+  box-shadow: inset 0 0 0 1px alpha(@rusti_fg,0.075);
+  border-radius: 15px; padding: 9px 13px;
+}
+.load-tile.high { background: alpha(@rusti_warning,0.105); }
+.load-name { color: @rusti_fg; font-size: 15px; font-weight: 600; }
+.load-number { font-weight: 680; font-size: 21px; font-feature-settings: "tnum"; }
+.load-caption { color: mix(@rusti_muted,@rusti_fg,0.55); font-size: 13px; }
+.ember-quota { padding: 0; min-height: 44px; }
+.ember-quota-ring { color: @rusti_accent; }
+.ember-quota-ring.warning, .ember-quota-meter.warning { color: @rusti_warning; }
+.ember-quota-ring.critical, .ember-quota-meter.critical { color: @rusti_error; }
+.ember-quota-alert {
+    color: @rusti_warning; background: alpha(@rusti_warning, 0.13);
+    font-size: 13px; font-weight: 650; border-radius: 8px; padding: 3px 4px;
+}
+.ember-quota-alert.critical { color: @rusti_error; background: alpha(@rusti_error,0.13); }
+.ember-quota-ring.missing { color: @rusti_muted; }
+.ember-quota-meter { color: @rusti_accent; font-weight: 650; }
+.ember-quota-muted { color: @rusti_muted; font-size: 13px; }
+.ember-quota-icon { background: @rusti_fg; border-radius: 50%; padding: 1px; }
+.ember-quota-name { font-weight: 650; }
+.ember-card scrollbar.vertical,
+.ember-card scrollbar.vertical trough {
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+}
+.ember-card scrollbar.vertical slider {
+    background: alpha(@rusti_accent, 0.48);
+    border: none;
+    border-radius: 6px;
+    min-width: 4px;
+    margin: 2px 6px;
+    box-shadow: none;
+}
+.ember-card scrollbar.vertical:hover slider,
+.ember-card scrollbar.vertical slider:active {
+    background: @rusti_accent;
+}
+.rusti-calendar .rusti-calendar-widget .day-number {
+    background: transparent;
+    box-shadow: none;
+    border-radius: 8px;
+    color: @rusti_fg;
+}
+.rusti-calendar .rusti-calendar-widget .day-number.other-month {
+    color: @rusti_muted;
+    opacity: 0.78;
+}
+.rusti-calendar .rusti-calendar-widget .day-number:checked {
+    background: radial-gradient(circle at 50% 91%, @rusti_accent 1.5px, transparent 2px);
+}
+.rusti-calendar .rusti-calendar-widget .day-number:hover {
+    background-color: @rusti_surface_hover;
+}
+.rusti-calendar .rusti-calendar-widget .day-number:selected {
+    background: @rusti_accent;
+    color: @rusti_bg;
+    font-weight: 700;
+}
+
+.ember-forecast { font-weight: 630; font-size: 15px; }
+.ember-hourly { background: alpha(@rusti_fg,0.045); padding: 8px 3px; border-radius: 12px; font-size: 14px; font-weight: 600; }
+.ember-hour { color: @rusti_muted; font-size: 12px; font-weight: 450; }
+.ember-curve, .ember-chance { color: @rusti_accent; }
+.ember-chance { font-size: 12px; font-weight: 620; }
+.ember-conditions { background: alpha(@rusti_accent,0.10); padding: 6px 11px; border-radius: 12px; }
+.ember-temperature { color: @rusti_accent; font-weight: 650; font-size: 23px; }
+.ember-attribution, .ember-attribution label { color: @rusti_muted; font-size: 12px; }
+.ember-attribution { padding: 0; min-height: 20px; }
+.rusti-calendar .rusti-calendar-widget header { border-color: @rusti_border; }
+.rusti-calendar .rusti-calendar-widget .day-name { font-size: 13px; font-weight: 600; color: @rusti_muted; }
+
+.rusti-calendar.calendar-compact .calendar-root { padding: 8px 12px; }
+.rusti-calendar.calendar-compact .rusti-calendar-widget .day-number { padding: 1px 4px; }
+.rusti-calendar.calendar-compact .rusti-calendar-widget .day-number:checked {
+    background: radial-gradient(circle at 50% 94%, @rusti_accent 1px, transparent 1.5px);
+}
+.rusti-calendar.calendar-compact .rusti-calendar-widget .day-number:selected { background: @rusti_accent; }
+.rusti-calendar.calendar-compact .reminder-row { min-height: 24px; padding: 2px 8px; }
+.rusti-calendar.calendar-compact .reminder-heading { padding-top: 6px; }

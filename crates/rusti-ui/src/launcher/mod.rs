@@ -259,6 +259,7 @@ impl Launcher {
         index: &DesktopIndex,
         windows: &[Window],
         config: LauncherConfig,
+        dock: Option<(&crate::bar::BarWindow, crate::bar::ember::Kind)>,
     ) {
         let existing = self.slot.borrow().clone();
         if let Some(p) = existing {
@@ -324,7 +325,13 @@ impl Launcher {
         p.connect();
         p.switch(mode, "");
         self.backdrop.show(Some(mon));
+        if dock.is_some() {
+            crate::bar::ember::reveal::prepare_panel(&p.ui.window);
+        }
         p.ui.window.present();
+        if let Some((bar, origin)) = dock {
+            bar.follow_dock(&p.ui.window, origin, &self.backdrop);
+        }
         p.ui.entry.grab_focus();
     }
 }
@@ -749,6 +756,9 @@ impl Palette {
         if self.browsing.get() && !self.activating.get() {
             self.folder_action(Action::Cancel);
         } else {
+            if self.ui.window.has_css_class("ember-key-visit") {
+                self.ui.window.add_css_class("ember-escape");
+            }
             self.close();
         }
     }

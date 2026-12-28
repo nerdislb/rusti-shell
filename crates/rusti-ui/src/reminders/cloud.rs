@@ -15,6 +15,8 @@ pub(super) struct State {
     loading: Cell<bool>,
     syncing: Cell<bool>,
     failed: Cell<bool>,
+    countdown_allowed: Cell<bool>,
+    countdowns: RefCell<Vec<glib::WeakRef<gtk4::Label>>>,
     last_attempt: Cell<Option<i64>>,
 }
 
@@ -37,7 +39,47 @@ impl Controller {
             })
     }
 
+    pub(crate) fn bind_countdown(&self, label: &gtk4::Label) {
+        self.cloud.countdowns.borrow_mut().push(label.downgrade());
+        self.refresh_countdown();
+    }
+
+    pub(crate) fn allow_countdown(&self, allowed: bool) {
+        if self.cloud.countdown_allowed.replace(allowed) != allowed {
+            self.refresh_countdown();
+        }
+    }
+
+    pub(super) fn refresh_countdown(&self) {
+        let cloud = &self.cloud;
+        let text = if cloud.countdown_allowed.get()
+            && cloud.config.borrow().show_next
+            && !cloud.failed.get()
+        {
+            cloud
+                .data
+                .borrow()
+                .as_ref()
+                .and_then(|a| a.minutes_until(Local::now().timestamp()))
+                .map(|minutes| format!("in {minutes}m"))
+        } else {
+            None
+        };
+        cloud.countdowns.borrow_mut().retain(|weak| {
+            let Some(label) = weak.upgrade() else {
+                return false;
+            };
+            let value = text.as_deref().unwrap_or_default();
+            if label.text() != value {
+                label.set_text(value);
+            }
+            label.set_visible(text.is_some());
+            true
+        });
+    }
+
     pub(crate) fn calendar_tick(self: &Rc<Self>) {
+        self.refresh_countdown();
         if self.sync_due() && !self.cloud.syncing.get() {
             // Revalidate the snapshot before launching: CLI selection or unlink may
             // have changed it while the popup was closed.
@@ -48,6 +90,7 @@ impl Controller {
     pub(crate) fn configure_calendar(self: &Rc<Self>, config: &CalendarConfig) {
         if *self.cloud.config.borrow() != *config {
             self.cloud.config.replace(config.clone());
+            self.refresh_countdown();
             self.load_agenda();
         }
     }
@@ -77,7 +120,11 @@ impl Controller {
         };
         let stamp = data.synced.format("Updated %d %b %Y · %H:%M").to_string();
         view.cloud_stamp.set_tooltip_text(Some(&stamp));
-        let compact = data.synced.format("%d %b · %H:%M").to_string();
+        let compact = format!(
+            "{} · {}",
+            super::local_date(data.synced.date_naive(), "%d %b"),
+            data.synced.format("%H:%M")
+        );
         let enabled = self.helper().is_some();
         view.refresh.set_visible(enabled);
         view.refresh
@@ -167,6 +214,7 @@ impl Controller {
                 this.show_sync_state();
                 view.render();
             }
+            this.refresh_countdown();
             if this.sync_due() {
                 this.refresh_agenda();
             }

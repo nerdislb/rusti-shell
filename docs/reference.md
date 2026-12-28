@@ -2,7 +2,7 @@
 
 [Back to Rusti](../README.md)
 
-[Features and commands](#features-and-commands) · [Continuous integration](#continuous-integration) · [Quick diagnostics](#quick-diagnostics) · [Optional standalone login](#optional-standalone-login) · [Shell animations](#shell-animations) · [Panel blur and AI usage](#panel-blur-and-ai-usage) · [System updates (Arch Linux and CachyOS)](#system-updates-arch-linux-and-cachyos) · [Custom bar widgets](#custom-bar-widgets) · [Umbriel colors](#umbriel-colors) · [Launcher (Palette B)](#launcher-palette-b) · [Control Center](#control-center) · [Wi-Fi and Bluetooth](#wi-fi-and-bluetooth) · [Displays & Docking](#displays--docking) · [Optional laptop controls](#optional-laptop-controls) · [Notifications](#notifications) · [Coding agents](#coding-agents) · [Screenshots and recordings](#screenshots-and-recordings) · [Workspace](#workspace) · [Runtime and test dependencies](#runtime-and-test-dependencies) · [Isolated Dev Harness and Acceptance Gates](#isolated-dev-harness-and-acceptance-gates)
+[Features and commands](#features-and-commands) · [Continuous integration](#continuous-integration) · [Quick diagnostics](#quick-diagnostics) · [Optional standalone login](#optional-standalone-login) · [Ember Slim](#ember-slim) · [Shell animations](#shell-animations) · [Panel blur and AI usage](#panel-blur-and-ai-usage) · [System updates (Arch Linux and CachyOS)](#system-updates-arch-linux-and-cachyos) · [Custom bar widgets](#custom-bar-widgets) · [Umbriel colors](#umbriel-colors) · [Launcher (Palette B)](#launcher-palette-b) · [Control Center](#control-center) · [Wi-Fi and Bluetooth](#wi-fi-and-bluetooth) · [Displays & Docking](#displays--docking) · [Optional laptop controls](#optional-laptop-controls) · [Notifications](#notifications) · [Coding agents](#coding-agents) · [Screenshots and recordings](#screenshots-and-recordings) · [Workspace](#workspace) · [Runtime and test dependencies](#runtime-and-test-dependencies) · [Isolated Dev Harness and Acceptance Gates](#isolated-dev-harness-and-acceptance-gates)
 
 See [Rusti Desk](desk.md) for the on-demand workspace, quick actions and local version management.
 
@@ -153,6 +153,135 @@ Volume and brightness use the shell accent. Muting keeps the volume overlay the 
 
 [The optional swaylock preset](../config/swaylock.conf) uses a dark solid background and a compact ring, without a wallpaper reader or a second locker. For swaylock 1.8.6, copy it to `$XDG_CONFIG_HOME/swaylock/config` (normally `~/.config/swaylock/config`) only if you have no existing configuration. This is a per-user style for **all** default swaylock invocations. Remove that copy to undo it. Keep `swaylock -f`, PAM and the session hooks unchanged. Test the preset and readiness signal on a disposable output with `python3 -I scripts/check-swaylock.py`; this does not verify login or password authentication.
 
+## Ember Slim
+
+Choose **Control Center → Settings → Bar & Dock → Ember Slim · 44 px** and apply.
+The bottom dock reserves 54 logical pixels, including 10 pixels below the cards.
+Opening a card keeps the work area fixed. Click outside it or press Escape to
+close it. Turning the switch off restores the left bar, its width and its icon
+size. The two size controls appear only when the left bar is selected.
+
+On narrow outputs the app strip scrolls within the remaining space. If needed,
+the player drops its title, then its skip buttons. While a larger card is open,
+some neighbors can temporarily step aside. Capture indicators stay visible.
+Entering true fullscreen closes the card on that display and releases the
+keyboard. Maximizing a window leaves the dock alone. Calendar, Control Center,
+history, app search and the agent list expand on the display where you clicked.
+Click a neighboring card's menu button to switch in one click. A click outside
+the cards dismisses the panel. Disconnecting its display also dismisses it. The desktop overview is managed
+by Umbriel and keeps its own transition.
+
+Locking the session, beginning a screen share or starting a recording closes
+open cards and panels immediately. Reopening a panel while presenting is
+intentional and its contents can be visible to viewers.
+
+From the Control Center, press F6 to focus the dock. Use Tab or the arrow keys
+to move between buttons and Enter to open a card. Escape returns to the dock.
+This also works for pages opened from a card. For example, Escape from the
+calendar returns to the clock and Escape from app search returns to Desk.
+Press Escape again to leave keyboard navigation. Clicking inside an open card
+ends keyboard navigation but keeps Escape available to close the card.
+Use Enter or Space repeatedly on playback controls, Focus, mute or the radio
+switches. Tab and Shift+Tab reach the volume and brightness sliders. Use the
+arrow keys to adjust a selected slider.
+
+- Use **Super + Space**, the fixed magnifier beside the pinned apps or **Search**
+  in the grid to open the same search panel. **Apps** lists open
+  windows below shortcuts for search and Rusti Desk. The list grows to five
+  windows before scrolling. **Notifications** opens notification history.
+  The standard Updates widget stays at the left of the bottom row.
+  Tray icons and other tools such as Lid Awake, Caffeine and Agents scroll
+  separately. Scroll across the pinned apps
+  when they exceed the available width. Drag horizontally to reorder pins.
+- The workspace card shows up to five marks. The longer mark is the active
+  workspace. With more than five, a sliding marker shows the position across
+  the whole list. Hover for the number, name, window count and urgent spaces.
+  The card normally uses 88 px. On a crowded screen it can narrow to 60 px,
+  prioritizing alerts and Focus. Open it with F6 navigation or press Tab
+  after clicking it to start at the current workspace.
+  Click to see names and up to three app icons per row, switch workspaces
+  or open **Overview** or **Manage spaces**. The list scrolls after four
+  rows. Scrolling over the compact card keeps the current workspace.
+  A question mark and count appear when an agent needs help. An error
+  icon appears for failures if nobody is waiting. During Focus the timer
+  stays visible. The tooltip and accessible name include the alert.
+  A thin ring around the icon shows the fraction of timed Focus remaining.
+  Its timer stops while the ring is hidden and resumes from the deadline.
+- The system module adds a CPU and memory card next to AI limits. Select it
+  to view up to 60 seconds of system-wide readings since the card became
+  visible. CPU shows busy time across all cores. Memory shows total minus
+  available RAM. At 95% CPU or 90% memory the relevant meter turns amber.
+  Missing readings use a dash. On narrow screens the two rings remain visible
+  and their values are available in the tooltip and expanded card.
+  **Details** opens the full System Monitor with storage, graphics and
+  network readings.
+- The player appears for playing or paused MPRIS sessions. Time appears when
+  the player reports both position and length. The progress bar is read-only.
+  The compact playback buttons accept clicks across the full dock height.
+  Local artwork from the allowed cover cache paths tints both views. The
+  tint clears on a track change. Rusti never downloads artwork.
+- Active capture indicators follow the privacy service. They identify devices in
+  use. The microphone action mutes the default input. A local recording has a
+  separate stop control.
+- Select the status icons for quick controls or the clock for the calendar.
+  Wi-Fi and Bluetooth each show On, Off or Unavailable. Quick controls
+  also show the battery percentage and, when available, the estimated time
+  left or time to full charge.
+  With `calendar.show_next`, the clock shows minutes until the next visible
+  timed event starting within 15 minutes. No title is printed on the dock.
+  The countdown hides during Focus, private profiles, screen sharing and
+  capture, when privacy is unknown or when agenda data is over an hour old.
+  **Settings**, **Displays** and **Session** open their pages directly.
+  Session shows lock, sleep, log out, restart and power off options.
+  **Control Center** expands quick controls. Right-click the status icons
+  to open the full Control Center directly. The calendar
+  takes the clock’s place. History, app search and widget details grow from
+  the apps card. Agent search opens from Workspaces or the configured
+  Agents button in Apps. The neighboring cards
+  move with them and keep the same bottom edge. App search uses the
+  dock on the focused monitor when invoked by shortcut. With the dock
+  hidden, in fullscreen or with the sidebar, it uses the centered layout.
+  Right-click menus, window pickers and tray menus unfold from their icon.
+  They retain the desktop’s native menu dismissal. All of these transitions
+  respect the animation setting.
+  Days with events have a dot. The selected day uses the active accent.
+- The [AI usage widget](ai-usage.md) shows remaining capacity as rings
+  when placed in the bar with its default click action. Open the rings to
+  see the individual limits and reset times.
+- With a weather location configured, the dock shows current conditions
+  and temperature. Open it for six hourly temperatures and precipitation
+  probabilities in the forecast location's time, plus a four-day outlook.
+  Before rain, the compact card shows a percentage when one of the next
+  two hourly periods has at least a 60% precipitation chance and a rain
+  or shower forecast. Snow alone does not trigger a rain hint.
+  Rusti checks every 30 minutes. While waiting for fresh data, a tilde
+  marks cached temperatures, the card shows their age, and rain hints
+  stop. After one hour without a successful check, the forecast disappears.
+  Day labels follow the forecast location, including after sleep.
+
+Existing files default to the left bar. Use the following keys inside the
+existing bar table to configure the dock manually.
+
+```toml
+[bar]
+layout = "ember-slim"
+# Optional example only. Leave commented to disable network weather.
+# weather = { city = "London", latitude = 51.51, longitude = -0.13 }
+```
+
+With a forecast point configured, the dock uses curl to request a four-day
+forecast from [Open-Meteo](https://open-meteo.com/en/docs) when built and then
+every 30 minutes. The request includes latitude and longitude rounded to two
+decimals. The label stays local. There is no automatic location lookup.
+Set `layout = "left"` to restore the previous layout.
+
+After a release build, run `python3 scripts/check-ember.py --output /path/to/evidence`
+in the development environment. Repeat with `--reduced` for motion disabled.
+Add `--narrow` for an 800 × 1080 output or `--hidpi` for 1920 × 1080 at
+200% scaling. The checks use a private headless
+Umbriel session, agent feed, audio and brightness fixtures, message bus and
+player. They exercise fullscreen and the round trip through the left layout.
+
 ## Shell animations
 
 Rusti animates the Control Center and its pages, calendar, launcher, wallpaper
@@ -173,16 +302,28 @@ These are the defaults. Adjust `intensity` for travel, icon zoom and entry opaci
 set it to `0` or set `enabled = false` to turn effects off. Rusti also respects
 GTK's animation preference. Apply changes with `rustictl reload`.
 
+For Ember cards and menus, intensity 1–50 places the surface at its final
+size and fades in its contents. At 51–100, the surface grows from the dock.
+Press the same opener twice in quick succession to reverse the opening.
+
+In Ember Slim, pointing at a dock icon lifts its glyph inside a fixed button.
+Pressing it gives a short, downward response. Workspace and track names slide
+in only when their text changes. A short reversal uses less time than a full
+card opening. The hourly curve draws from left to right when the forecast
+opens. AI rings move between valid readings for the same provider and time
+window. The numbers always show the latest reading immediately. There is no
+idle animation. With animations disabled these changes take effect at once.
+
 ## Panel blur and AI usage
 
 On GTK 4.24+ Rusti requests background blur on the bar, Control Center,
-calendar, launcher, OSD and notification cards while leaving the transparent
+calendar, launcher, OSD, Ember cards and their menus, and notification cards while leaving the transparent
 dismissal backdrop unblurred. Umbriel must support background effects; the
 bar's `opacity` and panel alpha control the tint. To keep plain transparency on
 these versions, override the relevant selector in `style.css` (for example
 `.rusti-bar .bar-root, .rusti-popup, .rusti-launcher .palette { backdrop-filter: none; }`).
 
-The optional [AI usage widget](ai-usage.md) shows a provider and the
+On the left bar the optional [AI usage widget](ai-usage.md) shows a provider and the
 percentage used, with a summary on hover and an expandable dashboard on click
 (showing provider usage, time windows, local reset times and optional quota
 warnings). It uses an existing `ai-usagebar` installation and is off until
@@ -222,6 +363,12 @@ package names to the AUR. The header counts each source separately. `AUR/`
 marks foreign rows; if one source fails, the other can still show updates
 alongside an unavailable notice. The button starts `yay -Syu` as your user.
 Review AUR build files and prompts in Foot. Neither example covers Flatpak.
+
+With the streaming widget above and no custom click command, Ember Slim
+also shows an update icon immediately to the left of Search. A badge shows
+the available count or a question mark if the check failed. The plain icon
+means up to date. On crowded screens use **Apps → Updates**. Both buttons
+open the same details without installing anything.
 
 The widget checks at startup and hourly. `0` means no updates in the selected sources;
 `?` means the check failed and will retry in 15 minutes. Hover for the exact
@@ -340,7 +487,7 @@ Aliases that resolve to the same icon appear once. After installing new desktop
 entries, run `rustictl reload` to refresh the index.
 
 - Use the arrow next to volume for microphone mute, outputs and the per-app mixer.
-- Select **Power** for battery and power settings. The power icon at the top
+- Select **Power mode** for battery and power settings. The power icon at the top
   opens **Session and devices**, including **Displays**, **Notifications**
   and **System**.
 - **System** mirrors CPU samples only while the bar metrics are active.
@@ -424,6 +571,9 @@ Under **Color profile**, choose **Mist** (blue), **Ink** (violet), **Sage**
 wallpaper accents and preserve the fonts and radius from `theme.toml`.
 **Custom** restores the colors from that file without overwriting it.
 **Wallpaper** keeps the saved base and samples the next image you choose.
+On startup, Rusti also samples the last wallpaper selected through Rusti
+without changing the picture or running the wallpaper command again.
+Missing or unreadable images leave the fixed profile in place.
 In `config.toml`, `[appearance] profile` accepts `custom` (default), `mist`,
 `ink`, `sage` or `ember`. Set `wallpaper_accents = false` under `[launcher]`
 for fixed colors. Existing `export_umbriel_colors` preferences still apply.
@@ -577,7 +727,7 @@ For [Codex](https://developers.openai.com/codex/hooks/), attach `/absolute/path/
 
 ## Coding agents
 
-Rusti can list the coding agents that run inside `herdr-core`. It only reads: it never starts, stops or writes to an agent. This is off by default. Add `"agents"` to a `[bar]` section or group for the counter, and this table to `config.toml`:
+Rusti can list the coding agents that run inside `herdr-core`. It never starts, stops or writes to an agent. This is off by default. Add the following table to `config.toml` to enable it. Ember Slim shows alerts in Spaces automatically. For a separate counter in the left bar, also add `"agents"` to a `[bar]` section or group.
 
 ```toml
 [agents]

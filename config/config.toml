@@ -10,6 +10,9 @@
 profile = "custom" # theme.toml, or choose "mist", "ink", "sage", "ember"
 
 [bar]
+# layout = "ember-slim" # Bottom dock (44 px plus a 10 px gap). Default: "left".
+# Optional forecast point. Only enable to send rounded coordinates to Open-Meteo.
+# weather = { city = "London", latitude = 51.51, longitude = -0.13 }
 width = 36
 opacity = 0.72
 # Optional: add "widget:ai-usage" after "workspaces" and see docs/ai-usage.md.
@@ -76,8 +79,8 @@ wallpaper_rotation_collection = "all" # "all" or "favorites"
 # workspace = "rusti"                    # optional: open there, or only switch if it has windows
 # apps = [["code", "."], ["firefox"]]    # optional: started after command, at most 8
 
-# Optional read-only list of coding agents (see docs/reference.md). Also add "agents" to
-# a [bar] section for the counter.
+# Optional read-only list of coding agents (see docs/reference.md). Ember Slim
+# shows alerts in Spaces. Add "agents" to a [bar] section for a sidebar counter.
 # [agents]
 # command = ["/home/user/.local/bin/herdr-core", "events", "--json"]
 # socket = "/run/user/1000/herdr-core/default.sock" # wait for a running core

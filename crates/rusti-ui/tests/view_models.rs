@@ -1537,6 +1537,7 @@ fn test_project_system_metrics_formats_compact_cpu_ram_percentages() {
         metrics: SystemMetrics {
             cpu_percent: 8,
             mem_percent: 64,
+            ..Default::default()
         },
         ..ServicesState::default()
     };
@@ -1554,6 +1555,7 @@ fn test_project_system_metrics_formats_compact_cpu_ram_percentages() {
         metrics: SystemMetrics {
             cpu_percent: 0,
             mem_percent: 100,
+            ..Default::default()
         },
         ..ServicesState::default()
     };
@@ -1565,6 +1567,7 @@ fn test_project_system_metrics_formats_compact_cpu_ram_percentages() {
         metrics: SystemMetrics {
             cpu_percent: 145,
             mem_percent: 255,
+            ..Default::default()
         },
         ..ServicesState::default()
     };

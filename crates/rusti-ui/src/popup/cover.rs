@@ -13,7 +13,7 @@ use std::{
 
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const SIDE: u32 = 42;
-const TINTS: [&str; 6] = [
+pub(crate) const TINTS: [&str; 6] = [
     "cover-rose",
     "cover-amber",
     "cover-green",
@@ -98,7 +98,7 @@ fn tint(pixels: &[u8]) -> Option<&'static str> {
         .map(|p| p.1)
 }
 
-fn decode(bytes: &[u8]) -> Option<Thumbnail> {
+fn decode(bytes: &[u8], size: u32) -> Option<Thumbnail> {
     let format = image::guess_format(bytes).ok()?;
     if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
         return None;
@@ -114,7 +114,7 @@ fn decode(bytes: &[u8]) -> Option<Thumbnail> {
     let side = w.min(h);
     let pixels = image
         .crop_imm((w - side) / 2, (h - side) / 2, side, side)
-        .resize_exact(SIDE, SIDE, image::imageops::FilterType::Triangle)
+        .resize_exact(size, size, image::imageops::FilterType::Triangle)
         .into_rgba8()
         .into_raw();
     Some(Thumbnail {
@@ -124,7 +124,33 @@ fn decode(bytes: &[u8]) -> Option<Thumbnail> {
 }
 
 fn load(cache: &Path, uri: &str) -> Option<Thumbnail> {
-    decode(&read_local(cache, uri)?)
+    decode(&read_local(cache, uri)?, SIDE)
+}
+
+/// Decode one shared artwork texture for both sizes of the music card.
+/// The same file policy and decoder budget apply as in Control Center.
+pub(crate) async fn dock_texture(
+    uri: ArtUrl,
+) -> Option<(gdk::MemoryTexture, Option<&'static str>)> {
+    const SIZE: u32 = 86;
+    let cache = glib::user_cache_dir();
+    let permit = DECODER.acquire().await.ok()?;
+    let thumbnail = gtk4::gio::spawn_blocking(move || {
+        let _permit = permit;
+        decode(&read_local(&cache, uri.as_str())?, SIZE)
+    })
+    .await
+    .ok()??;
+    Some((
+        gdk::MemoryTexture::new(
+            SIZE as i32,
+            SIZE as i32,
+            gdk::MemoryFormat::R8g8b8a8,
+            &glib::Bytes::from_owned(thumbnail.pixels),
+            SIZE as usize * 4,
+        ),
+        thumbnail.tint,
+    ))
 }
 
 type Key = (ArtUrl, String, String, String);
@@ -281,8 +307,8 @@ mod tests {
         image::RgbImage::new(2049, 1)
             .write_to(&mut png, image::ImageFormat::Png)
             .expect("png");
-        assert!(decode(png.get_ref()).is_none());
-        assert!(decode(b"<svg/>").is_none());
+        assert!(decode(png.get_ref(), SIDE).is_none());
+        assert!(decode(b"<svg/>", SIDE).is_none());
         assert_eq!(tint(&[190, 190, 195, 255, 255, 0, 0, 0]), None);
     }
 }

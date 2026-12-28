@@ -1,6 +1,8 @@
 //! Live Linux counters. No service, timer or GPU client while the page is hidden.
 use gtk4::{Box as GtkBox, Label, Orientation, gio, glib, prelude::*};
-use rusti_services::metrics::{CpuSample, compute_cpu_percent, parse_proc_stat_cpu};
+use rusti_services::metrics::{
+    CpuSample, compute_cpu_percent, memory_usage_kib as memory, parse_proc_stat_cpu,
+};
 use std::{
     cell::RefCell,
     fs,
@@ -44,19 +46,6 @@ fn rates(prev: &Traffic, curr: &Traffic, elapsed: f64) -> Option<(f64, f64)> {
         up += tx.checked_sub(*old_tx)? as f64;
     }
     Some((down / elapsed, up / elapsed))
-}
-
-fn memory(info: &str) -> Option<(u64, u64)> {
-    let kib = |key: &str| {
-        info.lines()
-            .find_map(|line| line.strip_prefix(key))?
-            .split_whitespace()
-            .next()?
-            .parse::<u64>()
-            .ok()
-    };
-    let total = kib("MemTotal:")?;
-    (total > 0).then_some((total.checked_sub(kib("MemAvailable:")?)?, total))
 }
 
 fn read(path: impl AsRef<Path>) -> Option<String> {

@@ -60,7 +60,7 @@ impl Draft {
         initial: i32,
         range: (i32, i32, i32),
         unit: &'static str,
-    ) {
+    ) -> Row {
         let (section, key) = field;
         let (min, max, step) = range;
         let min = min.min(initial);
@@ -115,6 +115,7 @@ impl Draft {
                 );
             });
         }
+        row
     }
 }
 
@@ -230,7 +231,26 @@ fn color_profiles(parent: &Row, config: &Config, draft: &Draft) {
 
 fn populate(form: &Row, c: &Config, draft: &Draft, recent: &RecentApps) {
     let group = section(form, "Bar & Dock");
-    draft.number(
+    let row = setting_row(&group, "Ember Slim · 44 px");
+    let initial = c.bar.ember();
+    let switch = Switch::builder()
+        .active(initial)
+        .valign(Align::Center)
+        .build();
+    crate::access::label(&switch, "Ember Slim bottom dock");
+    switch.connect_active_notify({
+        let draft = draft.clone();
+        move |s| {
+            let on = s.is_active();
+            draft.set(
+                "bar",
+                "layout",
+                (on != initial).then(|| Value::from(if on { "ember-slim" } else { "left" })),
+            );
+        }
+    });
+    row.append(&switch);
+    let width = draft.number(
         &group,
         "Bar width",
         ("bar", "width"),
@@ -246,7 +266,7 @@ fn populate(form: &Row, c: &Config, draft: &Draft, recent: &RecentApps) {
         (0, 100, 1),
         "%",
     );
-    draft.number(
+    let icons = draft.number(
         &group,
         "Dock icons",
         ("dock", "icon_size"),
@@ -254,6 +274,15 @@ fn populate(form: &Row, c: &Config, draft: &Draft, recent: &RecentApps) {
         (12, 24, 2),
         " px",
     );
+    // These dimensions belong to the sidebar. Preserve their draft values
+    // across toggles without offering controls that have no effect on Ember.
+    for setting in [width, icons] {
+        switch
+            .bind_property("active", &setting, "visible")
+            .invert_boolean()
+            .sync_create()
+            .build();
+    }
     let theme = section(form, "Color profile");
     color_profiles(&theme, c, draft);
     theme.append(&text(

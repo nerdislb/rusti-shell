@@ -85,22 +85,31 @@ pub fn compute_cpu_percent(prev: CpuSample, curr: CpuSample) -> u8 {
 /// Returns `None` if either field is missing, unparseable, or `MemTotal == 0`.
 #[must_use]
 pub fn parse_proc_meminfo_percent(content: &str) -> Option<u8> {
-    let mut mem_total: Option<u64> = None;
-    let mut mem_available: Option<u64> = None;
-
-    for line in content.lines() {
-        if let Some(rest) = line.strip_prefix("MemTotal:") {
-            mem_total = parse_meminfo_kib(rest);
-        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
-            mem_available = parse_meminfo_kib(rest);
-        }
-    }
-
-    let total = mem_total.filter(|&value| value > 0)?;
-    let available = mem_available?;
+    let (total, available) = memory_counters(content)?;
     let used = total.saturating_sub(available);
+    Some(used_percent(used, total))
+}
+
+/// Count only non-reclaimable use, and reject inconsistent kernel readings.
+pub fn memory_usage_kib(content: &str) -> Option<(u64, u64)> {
+    let (total, available) = memory_counters(content)?;
+    Some((total.checked_sub(available)?, total))
+}
+
+fn memory_counters(content: &str) -> Option<(u64, u64)> {
+    let kib = |key: &str| {
+        content
+            .lines()
+            .find_map(|s| s.strip_prefix(key))
+            .and_then(parse_meminfo_kib)
+    };
+    let total = kib("MemTotal:")?;
+    (total > 0).then_some((total, kib("MemAvailable:")?))
+}
+
+fn used_percent(used: u64, total: u64) -> u8 {
     let percent = (u128::from(used) * 100 + u128::from(total) / 2) / u128::from(total);
-    Some(percent.min(100) as u8)
+    percent.min(100) as u8
 }
 
 fn parse_meminfo_kib(rest: &str) -> Option<u64> {
@@ -112,9 +121,9 @@ fn read_proc_stat_cpu() -> Option<CpuSample> {
     parse_proc_stat_cpu(&content)
 }
 
-fn read_proc_meminfo_percent() -> Option<u8> {
+fn read_memory() -> Option<(u64, u64)> {
     let content = fs::read_to_string("/proc/meminfo").ok()?;
-    parse_proc_meminfo_percent(&content)
+    memory_usage_kib(&content)
 }
 
 /// Periodically samples `/proc/stat` and `/proc/meminfo` while `*active_rx.borrow() == true`.
@@ -185,16 +194,17 @@ pub async fn run_metrics_loop(
                 }
                 _ = ticker.tick() => {
                     let curr_cpu = read_proc_stat_cpu();
-                    let cpu_percent = match (prev_cpu, curr_cpu) {
-                        (Some(prev), Some(curr)) => compute_cpu_percent(prev, curr),
-                        _ => 0,
-                    };
+                    let cpu = prev_cpu.zip(curr_cpu)
+                        .filter(|(p, c)| c.total > p.total)
+                        .map(|(p, c)| compute_cpu_percent(p, c));
                     prev_cpu = curr_cpu;
 
-                    let mem_percent = read_proc_meminfo_percent().unwrap_or(0);
+                    let memory_kib = read_memory();
                     let metrics = SystemMetrics {
-                        cpu_percent,
-                        mem_percent,
+                        cpu_percent: cpu.unwrap_or_default(),
+                        cpu_valid: cpu.is_some(),
+                        mem_percent: memory_kib.map_or(0, |(used, total)| used_percent(used, total)),
+                        memory_kib,
                     };
 
                     if !send_metric_cancellable(&tx, ServiceEvent::Metrics(metrics), &mut shutdown)

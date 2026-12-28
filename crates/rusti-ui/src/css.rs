@@ -600,9 +600,10 @@ pub const DEFAULT_BAR_CSS: &str = "\
     color: @rusti_muted;\n\
 }\n\
 \n\
+.rusti-control-center .cc-session-btn label { font-size: 12px; }\n\
 .rusti-control-center .cc-session-btn {\n\
     min-height: 32px;\n\
-    padding: 6px;\n\
+    padding: 6px 2px;\n\
     border-radius: 8px;\n\
     border: none;\n\
     background-image: none;\n\
@@ -1243,6 +1244,7 @@ fn compose_css_for_gtk_minor(
     crate::launcher::colors::css(&mut out);
     out.push_str(include_str!("extensions/style.css"));
     out.push_str(include_str!("access.css"));
+    crate::bar::ember::append_css(&mut out, clamped_opacity);
     // A layer rule alone is not enough on GTK 4.24+: GTK must also mark each
     // panel's Wayland background-effect region. Emit after built-in panel rules
     // and strictly before user overrides, while keeping older CSS parsers clean.
@@ -1251,6 +1253,13 @@ fn compose_css_for_gtk_minor(
             out.push('\n');
         }
         out.push_str(blur_css);
+        out.push_str(".ember-card, .ember-menu-body { backdrop-filter: blur(18px); }\n");
+        // With Cairo, recomputing a backdrop for each sliding card
+        // costs more than a frame. Restore native blur at the endpoint.
+        out.push_str(".ember-stage.in-motion .ember-card { backdrop-filter: none; }\n");
+        // The dock already blurs this rectangle. A second compositor blur
+        // on the transparent content layer washes out the thin outline.
+        out.push_str("window.ember-attached .rusti-popup, window.ember-attached .palette { backdrop-filter: none; }\n");
     }
     if let Some(user) = user_css
         && !user.is_empty()

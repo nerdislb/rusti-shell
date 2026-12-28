@@ -759,18 +759,9 @@ pub fn project_status_icons(state: &ServicesState) -> StatusIconsView {
                 BatteryStatus::PendingDischarge => "Pending discharge",
                 BatteryStatus::Unknown => "Unknown",
             };
-            let duration_hint = match bat.status {
-                BatteryStatus::Charging | BatteryStatus::PendingCharge => bat
-                    .time_to_full_secs
-                    .filter(plausible_battery_time)
-                    .map(|secs| format!(", {} to full", format_duration_hm(secs))),
-                BatteryStatus::Discharging | BatteryStatus::PendingDischarge => bat
-                    .time_to_empty_secs
-                    .filter(plausible_battery_time)
-                    .map(|secs| format!(", {} left", format_duration_hm(secs))),
-                _ => None,
-            }
-            .unwrap_or_default();
+            let duration_hint = battery_duration(bat)
+                .map(|time| format!(", {time}"))
+                .unwrap_or_default();
             let power_hint = bat
                 .energy_rate_milliwatts
                 .map(|mw| format!(", {}", format_power_watts(mw)))
@@ -825,6 +816,55 @@ fn format_power_watts(milliwatts: u32) -> String {
     } else {
         format!("{}.{} W", tenths / 10, tenths % 10)
     }
+}
+
+fn battery_duration(bat: rusti_services::BatteryState) -> Option<String> {
+    match bat.status {
+        BatteryStatus::Charging | BatteryStatus::PendingCharge => bat
+            .time_to_full_secs
+            .filter(plausible_battery_time)
+            .map(|secs| format!("{} to full", format_duration_hm(secs))),
+        BatteryStatus::Discharging | BatteryStatus::PendingDischarge => bat
+            .time_to_empty_secs
+            .filter(plausible_battery_time)
+            .map(|secs| format!("{} left", format_duration_hm(secs))),
+        _ => None,
+    }
+}
+
+pub(crate) fn compact_battery(bat: rusti_services::BatteryState) -> String {
+    let time = battery_duration(bat);
+    let status = match bat.status {
+        BatteryStatus::Full => "Charged",
+        BatteryStatus::Empty => "Empty",
+        BatteryStatus::Charging => "Charging",
+        BatteryStatus::PendingCharge => "Plugged in",
+        _ => "No estimate",
+    };
+    format!(
+        "{}% · {}",
+        bat.percent.min(100),
+        time.as_deref().unwrap_or(status)
+    )
+}
+
+#[test]
+fn compact_battery_requires_a_plausible_matching_estimate() {
+    use rusti_services::BatteryState;
+    let mut b = BatteryState {
+        percent: 62,
+        status: BatteryStatus::Discharging,
+        time_to_empty_secs: Some(8280),
+        time_to_full_secs: Some(600),
+        ..Default::default()
+    };
+    assert_eq!(compact_battery(b), "62% · 2h 18m left");
+    b.time_to_empty_secs = Some(999_999);
+    assert_eq!(compact_battery(b), "62% · No estimate");
+    b.status = BatteryStatus::Charging;
+    assert_eq!(compact_battery(b), "62% · 10m to full");
+    b.status = BatteryStatus::Full;
+    assert_eq!(compact_battery(b), "62% · Charged");
 }
 
 // Near-zero rates can leave months-long UPower estimates across state changes.
@@ -1170,6 +1210,35 @@ fn project_stream(
     }
 }
 
+/// Shared by the bar and Control Center. Do not copy the full stream list for one label.
+pub(crate) struct ActiveSink<'a> {
+    pub has_output: bool,
+    pub active_sink_label: &'a str,
+    pub active_sink_icon: &'static str,
+}
+
+pub(crate) fn project_active_sink(audio: Option<&AudioState>) -> ActiveSink<'_> {
+    let sink = audio.and_then(|a| {
+        a.sinks
+            .iter()
+            .find(|s| s.is_default)
+            .or_else(|| a.sinks.first())
+    });
+    let (has_output, active_sink_label, active_sink_icon) = match (sink, audio) {
+        (Some(s), _) => (true, s.description.as_str(), classify_sink_icon(s)),
+        (_, Some(a)) if !a.default_sink.trim().is_empty() => {
+            (true, a.default_sink.as_str(), "audio-speakers-symbolic")
+        }
+        (_, Some(_)) => (false, "No output device", "audio-volume-muted-symbolic"),
+        (_, None) => (false, "Audio unavailable", "audio-volume-muted-symbolic"),
+    };
+    ActiveSink {
+        has_output,
+        active_sink_label,
+        active_sink_icon,
+    }
+}
+
 /// Projects optional [`AudioState`] into a headless Control Center audio view-model.
 ///
 /// Clearly distinguishes unavailable audio backend (`None`), all outputs unplugged
@@ -1177,31 +1246,20 @@ fn project_stream(
 /// (including streams playing on a non-default sink without auto-rerouting them).
 #[must_use]
 pub fn project_audio_panel(audio: Option<&AudioState>, max_volume_percent: u16) -> AudioPanelView {
+    let active = project_active_sink(audio);
+    let mut panel = AudioPanelView {
+        available: audio.is_some(),
+        has_output: active.has_output,
+        active_sink_label: active.active_sink_label.to_owned(),
+        active_sink_icon: active.active_sink_icon,
+        sinks: Vec::new(),
+        streams: Vec::new(),
+    };
     let Some(audio) = audio else {
-        return AudioPanelView {
-            available: false,
-            has_output: false,
-            active_sink_label: "Audio unavailable".to_owned(),
-            active_sink_icon: "audio-volume-muted-symbolic",
-            sinks: Vec::new(),
-            streams: Vec::new(),
-        };
+        return panel;
     };
 
-    let has_output = !audio.sinks.is_empty() || !audio.default_sink.trim().is_empty();
-    let active_sink = audio
-        .sinks
-        .iter()
-        .find(|s| s.is_default)
-        .or_else(|| audio.sinks.first());
-
-    let (active_sink_label, active_sink_icon) = match active_sink {
-        Some(sink) => (sink.description.clone(), classify_sink_icon(sink)),
-        None if has_output => (audio.default_sink.clone(), "audio-speakers-symbolic"),
-        None => ("No output device".to_owned(), "audio-volume-muted-symbolic"),
-    };
-
-    let sinks: Vec<AudioSinkView> = audio
+    panel.sinks = audio
         .sinks
         .iter()
         .map(|sink| AudioSinkView {
@@ -1216,20 +1274,13 @@ pub fn project_audio_panel(audio: Option<&AudioState>, max_volume_percent: u16) 
     let sinks_by_index: HashMap<u32, &AudioSink> =
         audio.sinks.iter().map(|sink| (sink.index, sink)).collect();
 
-    let streams = audio
+    panel.streams = audio
         .streams
         .iter()
         .map(|stream| project_stream(stream, &sinks_by_index, max_volume_percent))
         .collect();
 
-    AudioPanelView {
-        available: true,
-        has_output,
-        active_sink_label,
-        active_sink_icon,
-        sinks,
-        streams,
-    }
+    panel
 }
 
 /// Pure view-model for one power profile action button in the Control Center.

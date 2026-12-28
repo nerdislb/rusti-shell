@@ -1062,3 +1062,24 @@ fn capture_defaults_work_and_errors_never_echo_private_values() {
         assert!(!err.message().contains("private-folder"), "{invalid}");
     }
 }
+
+#[test]
+fn ember_slim_is_explicit_and_preserves_sidebar_settings() {
+    let old: Config = toml::from_str("[bar]\nwidth=39").expect("read existing config");
+    assert!(!old.bar.ember());
+    assert!(old.bar.weather.is_none());
+    let configured: Config = toml::from_str(
+        r#"[bar]
+layout = "ember-slim"
+width = 39
+weather = { city = "Test", latitude = 12.35, longitude = -4.25 }
+"#,
+    )
+    .expect("read optional bottom layout");
+    assert!(configured.bar.ember());
+    assert_eq!(configured.bar.clamped_width(), 39);
+    let restored: Config = toml::from_str(&toml::to_string(&configured).expect("serialize layout"))
+        .expect("roundtrip layout");
+    assert_eq!(restored.bar, configured.bar);
+    assert!(toml::from_str::<Config>("[bar]\nlayout='unknown'").is_err());
+}

@@ -968,6 +968,14 @@ fn popup_and_launcher_blur_applies_only_to_panels_not_backdrop_and_allows_user_o
     );
 
     let css_new = bundle.css_with_bar_opacity_for_gtk_minor(0.75, 24);
+    let moving = ".ember-stage.in-motion .ember-card { backdrop-filter: none; }";
+    assert!(!css_old.contains(moving));
+    let glass = css_new
+        .find(".ember-card, .ember-menu-body { backdrop-filter: blur(18px); }")
+        .expect("settled glass");
+    let travel = css_new.find(moving).expect("moving cards");
+    let user = css_new.find(user_override).expect("user style");
+    assert!(glass < travel && travel < user);
     let builtin_popup = css_new
         .find(".rusti-popup { backdrop-filter: blur(12px); }")
         .expect("built-in popup blur missing on GTK 4.24+");

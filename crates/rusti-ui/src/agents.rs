@@ -9,7 +9,7 @@ use rusti_services::agents::{self, AgentList, AgentUpdate};
 use rusti_services::notifications::NotificationClient;
 use tokio::{runtime::Handle, task::JoinHandle};
 
-use crate::bar::UiAction;
+use crate::bar::{DockPage, UiAction};
 
 /// At most one child process, shared by every bar and the launcher.
 pub(crate) struct Hub {
@@ -103,7 +103,7 @@ impl Drop for Hub {
 }
 
 /// Number and style of the most urgent group, or `None` without agents.
-fn badge(counts: AgentCounts) -> Option<(usize, &'static str)> {
+pub(crate) fn badge(counts: AgentCounts) -> Option<(usize, &'static str)> {
     [
         (counts.blocked, "state-warning"),
         (counts.error, "state-critical"),
@@ -135,10 +135,11 @@ fn tooltip(counts: AgentCounts) -> String {
 pub(crate) struct BarView {
     pub button: Button,
     count: Label,
+    dock: bool,
 }
 
 impl BarView {
-    pub fn new(tx: &Sender<UiAction>) -> Self {
+    pub fn new(tx: &Sender<UiAction>, dock: Option<u64>) -> Self {
         let content = GtkBox::new(Orientation::Vertical, 0);
         content.set_halign(Align::Center);
         let icon = Image::from_icon_name("utilities-terminal-symbolic");
@@ -155,16 +156,19 @@ impl BarView {
             .build();
         let tx = tx.clone();
         button.connect_clicked(move |_| {
-            if tx
-                .try_send(UiAction::OpenLauncher(
-                    rusti_core::control::LauncherMode::Agents,
-                ))
-                .is_err()
-            {
+            let action = match dock {
+                Some(instance) => UiAction::DockPage(instance, DockPage::AppAgents),
+                None => UiAction::OpenLauncher(rusti_core::control::LauncherMode::Agents),
+            };
+            if tx.try_send(action).is_err() {
                 tracing::warn!("failed to queue UI action from agents module");
             }
         });
-        Self { button, count }
+        Self {
+            button,
+            count,
+            dock: dock.is_some(),
+        }
     }
 
     pub fn update(&self, list: &AgentList) {
@@ -180,6 +184,9 @@ impl BarView {
         }
         self.button
             .set_css_classes(&["pill-btn", "custom-widget", "agents-btn", state]);
+        if self.dock {
+            self.button.add_css_class("ember-next-page");
+        }
         crate::access::label(&self.button, &format!("Agents · {}", tooltip(counts)));
         self.button.set_tooltip_text(Some(&tooltip(counts)));
         self.button.set_visible(true);

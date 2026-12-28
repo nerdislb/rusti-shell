@@ -454,6 +454,9 @@ impl DockMenuHost {
         kind: ActiveDockMenuKind,
     ) {
         popover.set_child(Some(child));
+        if stable_parent.has_css_class("ember-stage") {
+            popover.set_position(PositionType::Top);
+        }
         popover.set_parent(stable_parent);
         if let Some(rect) = pointing_to {
             popover.set_pointing_to(Some(&rect));

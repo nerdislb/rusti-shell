@@ -338,6 +338,10 @@ pub struct BacklightState {
 pub struct SystemMetrics {
     pub cpu_percent: u8,
     pub mem_percent: u8,
+    /// Distinguish an idle CPU from a missing baseline after resume.
+    pub cpu_valid: bool,
+    /// Used and total physical memory from the same observation, in KiB.
+    pub memory_kib: Option<(u64, u64)>,
 }
 
 async fn sleep_until_deadline(deadline: Option<Instant>) {

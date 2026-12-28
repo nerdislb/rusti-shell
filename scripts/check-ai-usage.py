@@ -66,6 +66,15 @@ class UsageTest(unittest.TestCase):
         self.assertLessEqual(len(data["tooltip"].encode()), 1024)
         return data
 
+    def test_reset_instant_is_opt_in_for_older_shells(self):
+        sample = entry("anthropic", metric(53, reset_at="2027-01-01T01:00:00+01:00"), metric(4))
+        with patch.dict(os.environ, RUSTI_WIDGET_RESET_AT="0"):
+            self.assertNotIn("reset_at", self.stream(sample)["panel"]["sections"][0]["meters"][0])
+        with patch.dict(os.environ, RUSTI_WIDGET_RESET_AT="1"):
+            timed, unknown = self.stream(sample)["panel"]["sections"][0]["meters"]
+            self.assertEqual(timed["reset_at"], 1798761600)
+            self.assertNotIn("reset_at", unknown)
+
     def test_auto_priority_and_all_providers(self):
         data = self.stream(
             entry("openai", metric(67, severity="mid", reset_at="2030-01-03T11:35:00Z"), metric(98, 604800)),
@@ -79,6 +88,50 @@ class UsageTest(unittest.TestCase):
         self.assertIn("Antigravity", data["tooltip"])
         self.assertIn("Gemini 5h: 90% used", data["tooltip"])
         self.assertIn("reset unknown", data["tooltip"])
+
+    def test_grok_usage_with_a_shared_window(self):
+        data = self.stream(entry("grok", metric(33, 604800)))
+        section = data["panel"]["sections"][0]
+        self.assertEqual(section["title"], "Grok")
+        self.assertEqual(section["meters"][0]["percent"], 33)
+
+    def with_plan(self, data, report):
+        grok = self.cli.with_name("grok")
+        grok.write_text(
+            "#!/usr/bin/python3 -I\nimport sys\n"
+            "assert sys.argv[1:] == ['usage', '--json']\n"
+            f"print({json.dumps(data)!r})\n"
+        )
+        grok.chmod(0o700)
+        return self.run_cli(f"print({json.dumps(report)!r})", ("--grok-cli", str(grok)))
+
+    def test_direct_grok_plan_is_weekly_and_independent(self):
+        data = self.with_plan(
+            dict(status="ok", period="weekly", usedPercent=13.7, resetsAt="2030-01-03T11:35:00Z",
+                 payAsYouGo={"mode": "PRIVATE"}, plan="PRIVATE", partialFailure=None),
+            dict(stale=True, entries=[entry("openai", metric(45)), entry("supergrok", metric(3))]),
+        )
+        grok, other = data["panel"]["sections"]
+        self.assertEqual((grok["title"], grok["state"], other["state"]), ("Grok", "ready", "stale"))
+        self.assertEqual(grok["meters"][0]["percent"], 14)
+        self.assertEqual(grok["meters"][0]["label"], "Weekly")
+        self.assertIn("11:35", grok["meters"][0]["detail"])
+
+    def test_unavailable_cli_preserves_other_rings(self):
+        report = dict(entries=[entry("openai", metric(45))])
+        data = self.run_cli(f"print({json.dumps(report)!r})", ("--grok-cli", "/no/such/grok"))
+        other, grok = data["panel"]["sections"]
+        self.assertEqual((other["state"], grok["state"], grok["meters"]), ("ready", "unavailable", []))
+
+    def test_direct_plan_can_stand_alone_and_rejects_bad_readings(self):
+        for value, expected in ((0, 0), (0.1, 1), (99.9, 99), (100, 100)):
+            data = self.with_plan(dict(status="ok", period="weekly", usedPercent=value), {})
+            self.assertEqual(data["percent"], expected)
+        plan = runpy.run_path(str(SCRIPT))["grok_plan"]
+        for invalid in [True, -1, 102, "12", None, float("nan")]:
+            self.assertEqual(plan(dict(status="ok", usedPercent=invalid))["status"], "unavailable")
+        for extra in [dict(status="error"), dict(status="ok", partialFailure="PRIVATE")]:
+            self.assertEqual(plan(dict(usedPercent=0, **extra))["status"], "unavailable")
 
     def test_full_week_overrides_session(self):
         data = self.stream(entry("openai", metric(2), metric(100, 604800)), entry("anthropic", metric(80)))

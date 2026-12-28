@@ -92,6 +92,9 @@ pub enum WidgetPanelState {
 #[serde(deny_unknown_fields)]
 pub struct WidgetPanelMeter {
     pub label: String,
+    /// Optional reset instant, in Unix seconds. Never infer a year from display text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub percent: Option<u8>,
     #[serde(default)]
@@ -212,6 +215,9 @@ impl WidgetPanel {
             for meter in &section.meters {
                 if !valid_panel_text(&meter.label, 64, true)
                     || !valid_panel_text(&meter.detail, 128, false)
+                    || meter
+                        .reset_at
+                        .is_some_and(|s| !(0..=253_402_300_799).contains(&s))
                     || meter.percent.is_some_and(|p| p > 100)
                 {
                     return Err("invalid widget panel meter");

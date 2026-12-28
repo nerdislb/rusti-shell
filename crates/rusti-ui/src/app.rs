@@ -25,7 +25,7 @@ use rusti_umbriel::{
 };
 use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
 
-use crate::bar::{BarWindow, UiAction};
+use crate::bar::{BarWindow, DockPage, SystemLink, UiAction, ember::Kind};
 use crate::css::{StyleManager, WATCH_DEBOUNCE_DURATION, run_config_watcher};
 use crate::desktop::DesktopIndex;
 use crate::dock::{
@@ -59,7 +59,6 @@ struct StartupContext {
     runtime: tokio::runtime::Handle,
     tray_menu_client: TrayMenuClient,
     services_handle: Rc<RefCell<Option<ServicesHandle>>>,
-    control_tx: async_channel::Sender<ControlMessage>,
     control_rx: async_channel::Receiver<ControlMessage>,
     reload_rx: async_channel::Receiver<()>,
     signal_rx: async_channel::Receiver<()>,
@@ -94,6 +93,7 @@ struct DaemonState {
     extensions: crate::extensions::Extensions,
     agents: crate::agents::Hub,
     bars: Vec<(gdk::Monitor, BarWindow)>,
+    sharing: bool,
     profiles: crate::profiles::Profiles,
     focus_timer: Option<glib::SourceId>,
     config_reloads: u64,
@@ -219,19 +219,16 @@ impl DaemonState {
         }
     }
 
-    fn show_update_status(state: &Rc<RefCell<Self>>) {
+    fn show_widget_status(state: &Rc<RefCell<Self>>, id: &str) {
         let (dashboard, data) = {
             let mut st = state.borrow_mut();
             st.sync_extensions();
             for (_, bar) in &st.bars {
-                bar.update_widgets(&st.widgets, Some("updates"));
+                bar.update_widgets(&st.widgets, Some(id));
             }
-            (
-                st.widget_dashboard.clone(),
-                st.widgets.get("updates").cloned(),
-            )
+            (st.widget_dashboard.clone(), st.widgets.get(id).cloned())
         };
-        dashboard.sync_widget("updates", data.as_ref());
+        dashboard.sync_widget(id, data.as_ref());
     }
 
     fn sync_battery(&mut self) {
@@ -366,13 +363,22 @@ impl DaemonState {
         self.dock_menu.close();
     }
 
+    // The compositor may stop the frame clock as soon as the session
+    // locks. Finish the exit synchronously, including any interrupted exit.
+    fn dismiss_private_views(&self) {
+        self.close_all_popups();
+        for (_, bar) in &self.bars {
+            bar.settle_ember();
+        }
+    }
+
     fn update_bar_visibility(&self) {
         let visible = self.profiles.bar_visible();
-        if !visible {
-            self.close_all_popups();
-        }
         for (_, bar) in &self.bars {
             bar.set_visible_bar(visible);
+        }
+        if !visible {
+            self.close_all_popups();
         }
     }
 
@@ -406,6 +412,9 @@ impl DaemonState {
     }
 
     fn sync_focus_display(&self) {
+        for (_, bar) in &self.bars {
+            bar.sync_ember_focus(&self.profiles);
+        }
         self.control_center.sync_focus(
             self.profiles.focus,
             self.profiles.deadline,
@@ -456,6 +465,7 @@ impl DaemonState {
 
     fn sync_extensions(&mut self) {
         let allowed = self.private_content_allowed() && !self.capture.in_progress();
+        self.calendar.reminders.allow_countdown(allowed);
         self.extensions.sync(
             allowed,
             &mut self.bars,
@@ -466,6 +476,13 @@ impl DaemonState {
     }
 
     fn sync_toasts(&mut self) {
+        // Only on entry. An explicit visit while already presenting is
+        // intentional. A recording timer tick must not close it again.
+        let sharing = self.services.privacy.screen || self.capture.recording().is_some();
+        if sharing && !self.sharing {
+            self.dismiss_private_views();
+        }
+        self.sharing = sharing;
         self.sync_extensions();
         let presenting = self.suppress_banners();
         for (_, bar) in &self.bars {
@@ -497,8 +514,7 @@ impl DaemonState {
             });
         self.toasts.sync(
             monitor,
-            self.config_store.config().bar.clamped_width() as i32
-                + crate::bar::inset(self.config_store.config()),
+            crate::bar::sidebar_width(self.config_store.config()) as i32,
             &self.services.notifications,
             &self.ui_action_tx,
         );
@@ -525,7 +541,72 @@ impl DaemonState {
         self.overview.toggle(open, allowed, reply);
     }
 
-    fn toggle_control_center(&self) {
+    // Resolve the source before releasing the keyboard or collapsing a card.
+    // The focused application may still be on a different monitor.
+    fn menu_source(&self) -> Option<(gdk::Monitor, Kind)> {
+        self.bars
+            .iter()
+            .find_map(|(mon, bar)| Some((mon.clone(), bar.selected_card()?)))
+    }
+
+    fn toggle_launcher(
+        &self,
+        mode: rusti_core::control::LauncherMode,
+        source: Option<(gdk::Monitor, Kind)>,
+    ) -> ControlResponse {
+        if self.launcher.mode() == Some(mode) {
+            self.launcher.hide();
+            return ControlResponse::Ok;
+        }
+        if self.launcher.busy() {
+            return ControlResponse::Err("Launcher action in progress".into());
+        }
+        let Some(mon) = source
+            .as_ref()
+            .map(|(m, _)| m.clone())
+            .or_else(|| self.active_monitor())
+            .filter(|_| gtk4_layer_shell::is_supported())
+        else {
+            return ControlResponse::Err("No active monitor".into());
+        };
+        // The global app shortcut and the dock both enter the same page.
+        // Preserve the centered launcher for a hidden or non-Ember bar.
+        let origin = source
+            .map(|(_, kind)| kind)
+            .or_else(|| (mode == rusti_core::control::LauncherMode::Apps).then_some(Kind::Apps));
+        let dock = origin.and_then(|kind| {
+            self.bars
+                .iter()
+                .find(|(m, bar)| *m == mon && bar.can_anchor_menu())
+                .map(|(_, b)| (b, kind))
+        });
+        if dock.is_some() && self.launcher.mode().is_some() {
+            // A standalone palette cannot switch its anchor after mapping.
+            self.launcher.hide();
+        }
+        if self.launcher.mode().is_none() {
+            self.close_all_popups();
+        }
+        self.launcher.toggle(
+            mode,
+            &mon,
+            &self.desktop_index,
+            self.compositor.windows(),
+            self.config_store.config().launcher.clone(),
+            dock,
+        );
+        ControlResponse::Ok
+    }
+
+    fn toggle_control_center(&self, origin: Kind) {
+        let monitor = self
+            .menu_source()
+            .map(|(m, _)| m)
+            .or_else(|| self.active_monitor());
+        self.control_center_on(origin, monitor);
+    }
+
+    fn control_center_on(&self, origin: Kind, monitor: Option<gdk::Monitor>) {
         self.release_bars();
         self.control_center
             .set_panel(&self.config_store.config().control_center);
@@ -539,12 +620,14 @@ impl DaemonState {
         if self.widget_dashboard.is_open() {
             self.widget_dashboard.hide();
         }
-        let monitor = self.active_monitor();
         let max_vol = self.config_store.config().services.max_volume_percent;
         self.control_center
             .update_outputs(self.compositor.outputs(), &self.services);
         self.control_center
             .toggle(monitor.as_ref(), &self.services, max_vol);
+        if let Some((_, bar)) = self.bars.iter().find(|(m, _)| Some(m) == monitor.as_ref()) {
+            self.control_center.follow_dock(bar, origin);
+        }
         if opening {
             self.sync_focus_display();
             self.control_center.set_laptop_mode(self.laptop_mode);
@@ -569,7 +652,11 @@ impl DaemonState {
         if self.widget_dashboard.is_open() {
             self.widget_dashboard.hide();
         }
+        self.release_bars();
         self.calendar.toggle(Some(monitor));
+        if let Some((_, bar)) = self.bars.iter().find(|(m, _)| m == monitor) {
+            self.calendar.follow_dock(bar);
+        }
     }
 
     fn reload_all(
@@ -674,7 +761,7 @@ impl DaemonState {
             .sync_config(&self.config_store.config().dock.pinned, &self.desktop_index);
         let clock_view = clock_view_from_config(&self.config_store.config().clock, Local::now());
         let config = self.effective_config();
-        let bar_width = config.bar.clamped_width() + crate::bar::inset(&config) as u32;
+        let bar_width = crate::bar::sidebar_width(&config);
         let max_vol = config.services.max_volume_percent;
         self.calendar.reminders.configure_calendar(&config.calendar);
         self.project_colors = self.launcher.refresh_projects(&config.launcher);
@@ -686,6 +773,7 @@ impl DaemonState {
         self.sync_profiles();
         self.sync_laptop();
         self.sync_battery();
+        let source = self.menu_source();
 
         {
             let DaemonState {
@@ -707,6 +795,7 @@ impl DaemonState {
         }
         self.sync_agents();
 
+        self.sync_focus_display();
         self.control_center.set_bar_width(bar_width);
         self.control_center.set_panel(&config.control_center);
         self.calendar.set_bar_width(bar_width);
@@ -717,6 +806,14 @@ impl DaemonState {
                 .sync_widget(&open_id, self.widgets.get(&open_id));
         }
         self.control_center.update_services(&self.services, max_vol);
+        if bar_width == 0
+            && let Some((monitor, origin)) = source
+            && let Some((_, bar)) = self.bars.iter().find(|(m, _)| *m == monitor)
+        {
+            self.control_center.follow_dock(bar, origin);
+            self.calendar.follow_dock(bar);
+            self.widget_dashboard.follow_dock(bar);
+        }
         self.sync_toasts();
         self.sync_metrics_active();
 
@@ -831,7 +928,7 @@ pub fn run_daemon() -> Result<(), String> {
 
     let control_server_handle = runtime.spawn(run_control_server(
         control_listener,
-        control_tx.clone(),
+        control_tx,
         shutdown_rx.clone(),
     ));
 
@@ -894,7 +991,6 @@ pub fn run_daemon() -> Result<(), String> {
         runtime: runtime.handle().clone(),
         tray_menu_client,
         services_handle: Rc::clone(&services_handle_slot),
-        control_tx,
         control_rx,
         reload_rx,
         signal_rx,
@@ -987,8 +1083,7 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
         &desktop_index,
     );
     let (ui_action_tx, ui_action_rx) = async_channel::bounded::<UiAction>(64);
-    let initial_bar_width =
-        config_store.config().bar.clamped_width() + crate::bar::inset(config_store.config()) as u32;
+    let initial_bar_width = crate::bar::sidebar_width(config_store.config());
 
     let backdrop = PopupBackdrop::new(app);
     let dock_menu = DockMenuHost::new();
@@ -1040,9 +1135,9 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
         ctx.notification_client.clone(),
         &config_store.config().agents,
     );
-    let wallpaper_rotation = crate::launcher::rotation::RotationSchedule::with_last_applied(
-        crate::launcher::load_last_wallpaper(),
-    );
+    let last_wallpaper = crate::launcher::load_last_wallpaper();
+    let wallpaper_rotation =
+        crate::launcher::rotation::RotationSchedule::with_last_applied(last_wallpaper.clone());
     let state = Rc::new(RefCell::new(DaemonState {
         widgets,
         extensions,
@@ -1071,6 +1166,7 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
         runtime: ctx.runtime,
         tray_menu_client: ctx.tray_menu_client,
         bars: Vec::new(),
+        sharing: false,
         profiles: crate::profiles::Profiles::new(),
         focus_timer: None,
         config_reloads: 0,
@@ -1118,7 +1214,7 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
         state.borrow().widget_dashboard.on_recheck(Rc::new(move || {
             let Some(state) = weak.upgrade() else { return };
             let generation = state.borrow_mut().widgets.recheck_updates();
-            DaemonState::show_update_status(&state);
+            DaemonState::show_widget_status(&state, "updates");
             let Some(generation) = generation else { return };
             // The helper may wait 70 s for its lock, then 60 s + 3 s
             // for checkupdates. Allow retry even if the stream went silent.
@@ -1127,7 +1223,7 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                 let Some(state) = weak.upgrade() else { return };
                 let expired = state.borrow_mut().widgets.expire_refresh(generation);
                 if expired {
-                    DaemonState::show_update_status(&state);
+                    DaemonState::show_widget_status(&state, "updates");
                 }
             });
         }));
@@ -1162,6 +1258,19 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
             }));
     }
 
+    // The wallpaper service restores the picture on login without a
+    // WallpaperApplied event. Only sample it, through the same validated,
+    // serialized theme transition as a manual pick. Never run the setter.
+    if let Some(path) = last_wallpaper
+        && state
+            .borrow()
+            .config_store
+            .config()
+            .launcher
+            .wallpaper_accents
+    {
+        spawn_wallpaper_accent_update(&state, path, None, None);
+    }
     sync_wallpaper_rotation(&state);
 
     let weak = Rc::downgrade(&state);
@@ -1212,11 +1321,11 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
     // UI widget actions (Umbriel, Services, Popups, Metrics visibility, Tray DBusMenu, Dock)
     let state_for_ui_actions = Rc::clone(&state);
     let umbriel_action_tx = ctx.action_tx;
-    let control_tx = ctx.control_tx;
     glib::MainContext::default().spawn_local(async move {
         while let Ok(action) = ui_action_rx.recv().await {
             match action {
                 UiAction::Umbriel(umbriel_action) => {
+                    state_for_ui_actions.borrow().release_bars();
                     if let Err(err) = umbriel_action_tx.try_send(umbriel_action) {
                         tracing::warn!(error = %err, "failed to queue Umbriel action from UI");
                     }
@@ -1226,7 +1335,67 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                     st.extensions.set_tasks(generation, count);
                     st.sync_extensions();
                 }
-                UiAction::Widget(id, action) => {
+                UiAction::DockPage(instance, page) => {
+                    use rusti_core::control::LauncherMode;
+                    let st = state_for_ui_actions.borrow();
+                    let Some((monitor, bar)) = st.bars.iter().find(|(_, b)| b.instance == instance)
+                    else {
+                        continue;
+                    };
+                    let kind = match page {
+                        DockPage::SystemLink(SystemLink::Monitor) => Kind::Monitor,
+                        DockPage::Controls | DockPage::QuickCenter | DockPage::SystemLink(_) => {
+                            Kind::System
+                        }
+                        DockPage::History
+                        | DockPage::Badge
+                        | DockPage::Apps
+                        | DockPage::AppAgents
+                        | DockPage::Search => Kind::Apps,
+                        DockPage::Agents => Kind::Spaces,
+                    };
+                    // Shortcuts live on the compact face. Reject queued actions
+                    // from discarded details or an unavailable dock.
+                    let direct = matches!(
+                        page,
+                        DockPage::Badge | DockPage::Search | DockPage::QuickCenter
+                    );
+                    if !bar.can_anchor_menu() || (!direct && bar.selected_card() != Some(kind)) {
+                        continue;
+                    }
+                    match page {
+                        DockPage::Apps
+                        | DockPage::Search
+                        | DockPage::Agents
+                        | DockPage::AppAgents => {
+                            let mode = if matches!(page, DockPage::Apps | DockPage::Search) {
+                                LauncherMode::Apps
+                            } else {
+                                LauncherMode::Agents
+                            };
+                            if let ControlResponse::Err(message) =
+                                st.toggle_launcher(mode, Some((monitor.clone(), kind)))
+                            {
+                                tracing::warn!(%message, "failed to open the launcher");
+                            }
+                        }
+                        DockPage::Controls
+                        | DockPage::QuickCenter
+                        | DockPage::SystemLink(_)
+                        | DockPage::History
+                        | DockPage::Badge => {
+                            st.control_center_on(kind, Some(monitor.clone()));
+                            match page {
+                                DockPage::History | DockPage::Badge => {
+                                    st.control_center.show_history(true, &st.services)
+                                }
+                                DockPage::SystemLink(link) => st.control_center.open_link(link),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                UiAction::Widget(instance, id, action) => {
                     let toggle_dashboard = {
                         let mut st = state_for_ui_actions.borrow_mut();
                         if matches!(action, crate::widget::Action::Click) {
@@ -1239,6 +1408,13 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                                     None
                                 }
                                 WidgetClickOutcome::ToggleDashboard => {
+                                    let Some((monitor, _)) =
+                                        st.bars.iter().find(|(_, b)| b.instance == instance)
+                                    else {
+                                        continue;
+                                    };
+                                    let monitor = Some(monitor.clone());
+                                    st.release_bars();
                                     st.launcher.hide();
                                     st.tray_menu.close();
                                     st.dock_menu.close();
@@ -1248,9 +1424,10 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                                     if st.calendar.is_open() {
                                         st.calendar.hide();
                                     }
-                                    st.widgets.get(&id).cloned().map(|data| {
-                                        (st.widget_dashboard.clone(), st.active_monitor(), data)
-                                    })
+                                    st.widgets
+                                        .get(&id)
+                                        .cloned()
+                                        .map(|data| (st.widget_dashboard.clone(), monitor, data))
                                 }
                                 WidgetClickOutcome::Noop => None,
                             }
@@ -1261,6 +1438,14 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                     };
                     if let Some((dashboard, monitor, data)) = toggle_dashboard {
                         dashboard.toggle(&id, monitor.as_ref(), &data);
+                        if let Some((_, bar)) = state_for_ui_actions
+                            .borrow()
+                            .bars
+                            .iter()
+                            .find(|(m, _)| Some(m) == monitor.as_ref())
+                        {
+                            dashboard.follow_dock(bar);
+                        }
                     }
                 }
                 UiAction::SettleLaptop(generation) => {
@@ -1287,15 +1472,16 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                 UiAction::History(show) => {
                     let st = state_for_ui_actions.borrow();
                     if show && !st.control_center.is_open() {
-                        st.toggle_control_center();
+                        st.toggle_control_center(Kind::Apps);
                     }
                     st.control_center.show_history(show, &st.services);
                 }
                 UiAction::Notification(cmd) => state_for_ui_actions.borrow().send_notification(cmd),
                 UiAction::Desk(page) => {
                     let st = state_for_ui_actions.borrow();
+                    st.release_bars();
                     if st.control_center.is_open() {
-                        st.toggle_control_center();
+                        st.toggle_control_center(Kind::System);
                     }
                     st.runtime.spawn(async move {
                         if !tokio::process::Command::new("rusti-desk")
@@ -1312,6 +1498,12 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                 }
                 UiAction::ToggleOverview => {
                     state_for_ui_actions.borrow().toggle_overview(None);
+                }
+                UiAction::DismissCard(source) => {
+                    let st = state_for_ui_actions.borrow();
+                    if let Some((_, bar)) = st.bars.iter().find(|(_, b)| b.window() == &source) {
+                        bar.collapse_ember();
+                    }
                 }
                 UiAction::FocusBar(source, last) => {
                     let st = state_for_ui_actions.borrow();
@@ -1333,7 +1525,9 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                     }
                 }
                 UiAction::ToggleControlCenter => {
-                    state_for_ui_actions.borrow().toggle_control_center();
+                    state_for_ui_actions
+                        .borrow()
+                        .toggle_control_center(Kind::System);
                 }
                 UiAction::Focus(enabled, minutes) => {
                     let _ = DaemonState::focus(&state_for_ui_actions, enabled, minutes);
@@ -1451,12 +1645,11 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                 }
                 UiAction::ReloadConfig => spawn_reload(&state_for_ui_actions, true, None),
                 UiAction::OpenLauncher(mode) => {
-                    let request = ControlRequest::ToggleLauncher { mode };
-                    if control_tx
-                        .try_send((request, oneshot::channel().0))
-                        .is_err()
+                    let st = state_for_ui_actions.borrow();
+                    if let ControlResponse::Err(message) =
+                        st.toggle_launcher(mode, st.menu_source())
                     {
-                        tracing::warn!("failed to open the launcher");
+                        tracing::warn!(%message, "failed to open the launcher");
                     }
                 }
                 UiAction::FocusAgentWindow => {
@@ -1605,7 +1798,12 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
             if let ServiceEvent::Metrics(sample) = &event
                 && st.bars.iter().any(|(_, bar)| bar.has_expanded_metrics())
             {
-                st.control_center.set_cpu(Some(sample.cpu_percent));
+                st.control_center
+                    .set_cpu(sample.cpu_valid.then_some(sample.cpu_percent));
+                // Record each observation, even if integer percentages have not changed.
+                for (_, bar) in &st.bars {
+                    bar.ember_sample(*sample);
+                }
             }
             let power_changed = matches!(event, ServiceEvent::LaptopPower(_));
             if let ServiceEvent::BatteryReading(reading) = event {
@@ -1621,7 +1819,7 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
             let locked = matches!(event, ServiceEvent::SessionUnlocked(false));
             let changed = st.services.apply_event(event);
             if locked && changed {
-                st.close_all_popups();
+                st.dismiss_private_views();
             }
             if privacy_update && changed {
                 st.sync_toasts();
@@ -1707,31 +1905,7 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                     );
                 }
                 ControlRequest::ToggleLauncher { mode } => {
-                    let st = state_for_control.borrow();
-                    if st.launcher.mode() == Some(mode) {
-                        st.launcher.hide();
-                        let _ = reply_tx.send(ControlResponse::Ok);
-                    } else if st.launcher.busy() {
-                        let _ = reply_tx
-                            .send(ControlResponse::Err("Launcher action in progress".into()));
-                    } else if let Some(mon) = st
-                        .active_monitor()
-                        .filter(|_| gtk4_layer_shell::is_supported())
-                    {
-                        if st.launcher.mode().is_none() {
-                            st.close_all_popups();
-                        }
-                        st.launcher.toggle(
-                            mode,
-                            &mon,
-                            &st.desktop_index,
-                            st.compositor.windows(),
-                            st.config_store.config().launcher.clone(),
-                        );
-                        let _ = reply_tx.send(ControlResponse::Ok);
-                    } else {
-                        let _ = reply_tx.send(ControlResponse::Err("No active monitor".into()));
-                    }
+                    let _ = reply_tx.send(state_for_control.borrow().toggle_launcher(mode, None));
                 }
                 ControlRequest::ToggleDnd => state_for_control
                     .borrow()
@@ -1772,7 +1946,9 @@ fn activate_daemon(app: &Application, ctx: StartupContext) {
                     state_for_control.borrow().toggle_overview(Some(reply_tx));
                 }
                 ControlRequest::ToggleControlCenter => {
-                    state_for_control.borrow().toggle_control_center();
+                    state_for_control
+                        .borrow()
+                        .toggle_control_center(Kind::System);
                     let _ = reply_tx.send(ControlResponse::Ok);
                 }
                 ControlRequest::ToggleCaffeine => {
@@ -2731,7 +2907,7 @@ fn sync_monitors(state: &Rc<RefCell<DaemonState>>, app: &Application, monitors: 
         }
 
         let output_name = monitor_output_name(&monitor, slot_idx);
-        tracing::info!(output = %output_name, "creating left bar for monitor");
+        tracing::info!(output = %output_name, "creating bar for monitor");
         let mut bar = BarWindow::new(app, &monitor, output_name, &config, ui_action_tx.clone());
         bar.set_project_colors(&st.project_colors);
         bar.previews = Rc::clone(&st.dock_menu.previews);
@@ -2742,6 +2918,7 @@ fn sync_monitors(state: &Rc<RefCell<DaemonState>>, app: &Application, monitors: 
         bar.update_agents(st.agents.list());
         bar.update_clock(&clock_view);
         bar.set_recording(st.capture.recording());
+        bar.sync_ember_focus(&st.profiles);
         bar.set_visible_bar(visible);
         st.bars.push((monitor.clone(), bar));
         newly_added_monitors.push((slot_idx, monitor));
@@ -2794,6 +2971,10 @@ fn monitor_output_name(monitor: &gdk::Monitor, fallback_index: u32) -> String {
 
 fn reschedule_clock_tick(state: Rc<RefCell<DaemonState>>) {
     let now = Local::now();
+    let expired = state.borrow_mut().widgets.expire_ai_usage(now.timestamp());
+    if expired {
+        DaemonState::show_widget_status(&state, "ai-usage");
+    }
     let (prev_timer, delay) = {
         let mut st = state.borrow_mut();
         let prev_timer = st.clock_timer.take();
