@@ -123,6 +123,7 @@ def verify_fixtures_only():
         .replace("}}", "}")
         .replace("{osd}", rendered_osd)
         .replace("{ms}", "150")
+        .replace("{radius_ms}", "150")
         .replace("{out}", "120")
         .replace("{slide}", "18.0")
         .replace("{lift}", "12.0")

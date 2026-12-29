@@ -11,6 +11,7 @@ profile = "custom" # theme.toml, or choose "mist", "ink", "sage", "ember"
 
 [bar]
 # layout = "ember-slim" # Bottom dock (44 px plus a 10 px gap). Default: "left".
+# auto_hide = true # Ember Slim only. Overlay windows and hide after two seconds.
 # Optional forecast point. Only enable to send rounded coordinates to Open-Meteo.
 # weather = { city = "London", latitude = 51.51, longitude = -0.13 }
 width = 36

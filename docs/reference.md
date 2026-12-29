@@ -156,10 +156,24 @@ Volume and brightness use the shell accent. Muting keeps the volume overlay the 
 ## Ember Slim
 
 Choose **Control Center → Settings → Bar & Dock → Ember Slim · 44 px** and apply.
-The bottom dock reserves 54 logical pixels, including 10 pixels below the cards.
+By default the dock reserves 54 logical pixels, including 10 pixels below the cards.
 Opening a card keeps the work area fixed. Click outside it or press Escape to
 close it. Turning the switch off restores the left bar, its width and its icon
 size. The two size controls appear only when the left bar is selected.
+
+Enable **Auto-hide dock** in the same section and choose **Apply** to give
+windows all 54 pixels back. The dock overlays windows even when visible.
+It fades out two seconds after the pointer leaves. Move to the bottom
+edge of that display to bring it back. The last logical pixel detects the
+pointer. Open menus, keyboard navigation and active capture indicators
+keep the dock visible. Turning off Auto-hide restores the reservation.
+
+Open **Workspaces** to choose **Scrolling**, **Dwindle**, **Master** or
+**Stacking** for the focused workspace. Stacking lets windows overlap
+and move freely. In the other three layouts, click **Active window** to
+float or tile just that window (Super + T in the Rusti session). The
+workspace icon follows the layout and highlights floating windows. Hover
+for the mode name. Focus timers and urgent alerts have icon priority.
 
 On narrow outputs the app strip scrolls within the remaining space. If needed,
 the player drops its title, then its skip buttons. While a larger card is open,
@@ -239,8 +253,9 @@ arrow keys to adjust a selected slider.
   the apps card. Agent search opens from Workspaces or the configured
   Agents button in Apps. The neighboring cards
   move with them and keep the same bottom edge. App search uses the
-  dock on the focused monitor when invoked by shortcut. With the dock
-  hidden, in fullscreen or with the sidebar, it uses the centered layout.
+  dock on the focused monitor when invoked by shortcut, waking an
+  auto-hidden dock. With the dock manually hidden, in fullscreen or
+  with the sidebar, it uses the centered layout.
   Right-click menus, window pickers and tray menus unfold from their icon.
   They retain the desktop’s native menu dismissal. All of these transitions
   respect the animation setting.
@@ -265,6 +280,7 @@ existing bar table to configure the dock manually.
 ```toml
 [bar]
 layout = "ember-slim"
+auto_hide = false
 # Optional example only. Leave commented to disable network weather.
 # weather = { city = "London", latitude = 51.51, longitude = -0.13 }
 ```
@@ -278,7 +294,9 @@ Set `layout = "left"` to restore the previous layout.
 After a release build, run `python3 scripts/check-ember.py --output /path/to/evidence`
 in the development environment. Repeat with `--reduced` for motion disabled.
 Add `--narrow` for an 800 × 1080 output or `--hidpi` for 1920 × 1080 at
-200% scaling. The checks use a private headless
+200% scaling. Run separately with `--auto-hide` to check the activation
+edge, keyboard and pointer access, floating, workspace layouts and window
+geometry with and without a reserved area. The checks use a private headless
 Umbriel session, agent feed, audio and brightness fixtures, message bus and
 player. They exercise fullscreen and the round trip through the left layout.
 

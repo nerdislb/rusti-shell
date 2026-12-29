@@ -330,6 +330,28 @@ mod tests {
     }
 
     #[test]
+    fn auto_hide_preserves_the_sidebar_and_existing_settings() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let file = dir.path().join("config.toml");
+        fs::write(&file, "[bar]\nlayout = 'ember-slim'\nwidth = 38 # left\n").expect("seed");
+        let snap = Snapshot::open(dir.path().into()).expect("load");
+        assert!(!snap.config.bar.auto_hide);
+        for enabled in [true, false] {
+            let snap = Snapshot::open(dir.path().into()).expect("reload");
+            snap.save(vec![Change("bar", "auto_hide".into(), enabled.into())])
+                .expect("save");
+            let bar = Snapshot::open(dir.path().into()).expect("saved").config.bar;
+            assert_eq!(bar.auto_hide, enabled);
+            assert!(bar.ember());
+            assert!(
+                fs::read_to_string(&file)
+                    .expect("read")
+                    .contains("width = 38 # left")
+            );
+        }
+    }
+
+    #[test]
     fn save_app_rules_keeps_literal_keys_and_defaults_off() {
         let dir = tempfile::tempdir().expect("fixture");
         let file = dir.path().join("config.toml");

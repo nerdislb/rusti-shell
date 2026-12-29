@@ -419,6 +419,26 @@ impl Card {
     }
 }
 
+struct AutoHide {
+    motion: gtk4::EventControllerMotion,
+    dock: GtkBox,
+    timeout: RefCell<Option<glib::SourceId>>,
+}
+
+impl AutoHide {
+    fn cancel(&self) {
+        if let Some(id) = self.timeout.take() {
+            id.remove();
+        }
+    }
+}
+
+impl Drop for AutoHide {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
 pub(super) struct Stage {
     window: glib::WeakRef<ApplicationWindow>,
     popup: glib::WeakRef<ApplicationWindow>,
@@ -426,6 +446,7 @@ pub(super) struct Stage {
     panel: Cell<Option<(i32, i32)>>,
     pub(super) root: Overlay,
     scene: gtk4::Fixed,
+    auto_hide: Option<AutoHide>,
     cards: RefCell<Vec<Card>>,
     open: Cell<Option<Kind>>,
     start: Cell<i64>,
@@ -466,11 +487,28 @@ impl Drop for Stage {
     }
 }
 impl Stage {
-    pub(super) fn new(win: &ApplicationWindow, monitor: &gdk::Monitor) -> Rc<Self> {
+    pub(super) fn new(
+        win: &ApplicationWindow,
+        monitor: &gdk::Monitor,
+        overlay_dock: Option<&GtkBox>,
+        tucked: bool,
+    ) -> Rc<Self> {
         let root = Overlay::new();
         root.add_css_class("ember-stage");
         root.set_height_request(REST);
         let scene = gtk4::Fixed::new();
+        scene.add_css_class("ember-strip");
+        let auto_hide = overlay_dock.map(|dock| {
+            let motion = gtk4::EventControllerMotion::new();
+            motion.set_propagation_phase(PropagationPhase::Capture);
+            root.add_controller(motion.clone());
+            set_css_class_active(&root, "tucked", tucked);
+            AutoHide {
+                motion,
+                dock: dock.clone(),
+                timeout: RefCell::default(),
+            }
+        });
         root.add_overlay(&scene);
         root.connect_get_child_position(|p, _| {
             Some(gdk::Rectangle::new(0, 0, p.width(), p.height()))
@@ -482,6 +520,7 @@ impl Stage {
             panel: Cell::default(),
             root,
             scene,
+            auto_hide,
             cards: RefCell::default(),
             open: Cell::default(),
             start: Cell::default(),
@@ -498,11 +537,21 @@ impl Stage {
             apps: Cell::default(),
             layout: RefCell::default(),
         });
+        if let Some(hide) = &this.auto_hide {
+            let weak = Rc::downgrade(&this);
+            hide.motion.connect_contains_pointer_notify(move |_| {
+                if let Some(stage) = weak.upgrade() {
+                    stage.sync_auto_hide();
+                }
+            });
+        }
         let weak = Rc::downgrade(&this);
         this.root.connect_unmap(move |_| {
-            if let Some(stage) = weak.upgrade()
-                && let Some((surface, id)) = stage.layout.take()
-            {
+            let Some(stage) = weak.upgrade() else { return };
+            if let Some(hide) = &stage.auto_hide {
+                hide.cancel();
+            }
+            if let Some((surface, id)) = stage.layout.take() {
                 surface.disconnect(id);
             }
         });
@@ -524,6 +573,7 @@ impl Stage {
                 old.disconnect(id);
             }
             stage.resize(surface.width(), surface.height());
+            stage.sync_auto_hide();
         });
         let weak = Rc::downgrade(&this);
         let press = GestureClick::new();
@@ -577,6 +627,59 @@ impl Stage {
         this
     }
 
+    // Keep the layer mapped for shortcuts. Only the cards fade, and only the
+    // last logical pixel accepts input while they are out of sight.
+    fn tuck(&self, tucked: bool) {
+        if self.root.has_css_class("tucked") != tucked {
+            set_css_class_active(&self.root, "tucked", tucked);
+            self.draw();
+            self.root.queue_draw();
+        }
+    }
+
+    pub(super) fn sync_auto_hide(self: &Rc<Self>) {
+        let Some(hide) = &self.auto_hide else { return };
+        hide.cancel();
+        if !self.root.is_mapped() {
+            return;
+        }
+        if hide.motion.contains_pointer()
+            || self.selected().is_some()
+            || self
+                .cards
+                .borrow()
+                .iter()
+                .any(|c| c.kind == Kind::Capture && c.visible.get())
+        {
+            self.tuck(false);
+            return;
+        }
+        if self.root.has_css_class("tucked") {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+            let Some(stage) = weak.upgrade() else { return };
+            let Some(hide) = &stage.auto_hide else { return };
+            hide.timeout.take();
+            // Native menus have a separate pointer surface. Keyboard visits
+            // and pinned-app drags can also outlive a pointer leave.
+            if stage
+                .window
+                .upgrade()
+                .is_some_and(|w| w.has_css_class("navigating"))
+                || hide.dock.has_css_class("dock-dragging")
+                || access::children(stage.root.upcast_ref())
+                    .any(|w| w.is::<gtk4::Popover>() && w.is_mapped())
+            {
+                stage.sync_auto_hide();
+            } else {
+                stage.tuck(true);
+            }
+        });
+        hide.timeout.replace(Some(id));
+    }
+
     pub(super) fn add(
         &self,
         kind: Kind,
@@ -612,6 +715,7 @@ impl Stage {
         if previous == next {
             return;
         }
+        self.sync_auto_hide();
         self.focus.set(next.or(previous));
         self.return_clock.set(false);
         for card in self.cards.borrow().iter().filter(|c| c.detail.is_some()) {
@@ -911,6 +1015,7 @@ impl Stage {
         if w <= 1 || h <= 1 || self.panel.replace(Some((w, h))) == Some((w, h)) {
             return;
         }
+        self.sync_auto_hide();
         self.root
             .set_height_request(self.monitor.geometry().height());
         self.animate(true);
@@ -918,6 +1023,7 @@ impl Stage {
 
     fn dismiss(self: &Rc<Self>, window: &ApplicationWindow) {
         if self.popup.upgrade().as_ref() == Some(window) && self.panel.take().is_some() {
+            self.sync_auto_hide();
             // Only a deliberate Escape from a keyboard visit returns to
             // the dock. Mouse dismissal, lock and activated results must
             // leave the keyboard with the application.
@@ -943,7 +1049,7 @@ impl Stage {
         }
     }
 
-    pub(super) fn restore_focus_row(&self) {
+    pub(super) fn restore_focus_row(self: &Rc<Self>) {
         if self.panel.take().is_some() {
             if let Some(w) = self.popup.upgrade() {
                 w.set_opacity(0.);
@@ -951,6 +1057,8 @@ impl Stage {
             self.popup.set(None);
             self.finish_motion();
         }
+        self.tuck(false);
+        self.sync_auto_hide();
     }
 
     fn place_panel(&self, card: &Card, x: f64, width: i32, height: i32) {
@@ -1091,6 +1199,12 @@ impl Stage {
         }
         if let Some(surface) = self.root.native().and_then(|n| n.surface()) {
             let region = if !outside_dismiss {
+                if self.auto_hide.is_some() {
+                    if self.root.has_css_class("tucked") {
+                        rects.clear();
+                    }
+                    rects.push(cairo::RectangleInt::new(0, height - 1, width, 1));
+                }
                 Some(cairo::Region::create_rectangles(&rects))
             } else {
                 None

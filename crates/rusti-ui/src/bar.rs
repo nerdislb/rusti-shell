@@ -790,7 +790,7 @@ impl BarWindow {
 
     /// Updates workspace indicators and dock entries from the latest compositor snapshot.
     pub fn update_compositor(&mut self, state: &CompositorState, desktop_index: &DesktopIndex) {
-        self.sync_ember_fullscreen(state);
+        self.sync_ember_state(state);
         let workspaces = project_workspaces(state, &self.output_name);
         if self.last_workspaces.as_ref() != Some(&workspaces) {
             // Keep existing buttons (and their hover state) on window changes.
@@ -986,7 +986,8 @@ impl BarWindow {
         }
         if self.window.is_layer_window() {
             if self.ember.is_some() {
-                self.window.set_exclusive_zone(ember::ZONE);
+                self.window
+                    .set_exclusive_zone(ember::zone(&self.bar_config));
             } else {
                 self.window.auto_exclusive_zone_enable();
             }
@@ -1030,6 +1031,7 @@ impl BarWindow {
     }
 
     fn rebuild_sections(&mut self, config: &Config) {
+        let tucked = self.ember.as_ref().is_some_and(ember::Ember::tucked);
         if self.ember.take().is_some() {
             if let Some(host) = self.recording.parent().and_downcast::<GtkBox>() {
                 host.remove(&self.recording);
@@ -1053,7 +1055,7 @@ impl BarWindow {
         self.tray_containers.clear();
 
         if config.bar.ember() {
-            self.build_ember(config);
+            self.build_ember(config, tucked);
             return;
         }
         self.restore_left(config);

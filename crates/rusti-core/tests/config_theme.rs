@@ -1067,16 +1067,19 @@ fn capture_defaults_work_and_errors_never_echo_private_values() {
 fn ember_slim_is_explicit_and_preserves_sidebar_settings() {
     let old: Config = toml::from_str("[bar]\nwidth=39").expect("read existing config");
     assert!(!old.bar.ember());
+    assert!(!old.bar.auto_hide);
     assert!(old.bar.weather.is_none());
     let configured: Config = toml::from_str(
         r#"[bar]
 layout = "ember-slim"
+auto_hide = true
 width = 39
 weather = { city = "Test", latitude = 12.35, longitude = -4.25 }
 "#,
     )
     .expect("read optional bottom layout");
     assert!(configured.bar.ember());
+    assert!(configured.bar.auto_hide);
     assert_eq!(configured.bar.clamped_width(), 39);
     let restored: Config = toml::from_str(&toml::to_string(&configured).expect("serialize layout"))
         .expect("roundtrip layout");

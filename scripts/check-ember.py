@@ -90,7 +90,7 @@ def visible_band(background, shot):
     return rows[0], rows[-1] + 1
 
 
-def check(work, evidence, children, reduced, narrow, hidpi, calm, frames):
+def check(work, evidence, children, reduced, narrow, hidpi, calm, frames, auto_hide):
     for name in ("home", "config/rusti", "cache", "data/applications", "share", "state", "bin", "rt"):
         (work / name).mkdir(mode=0o700, parents=True)
     rt = work / "rt"
@@ -192,10 +192,12 @@ esac
     def run(*args):
         return sp.check_output(args, cwd=work, env=env, stdin=sp.DEVNULL, timeout=6)
 
-    def layout(value):
+    def layout(value, overlay=False):
         head, section = plain.split("[bar]\n", 1)
         body, tail = section.split("\n[", 1)
         body = re.sub(r"(?m)^[ \t]*layout[ \t]*=.*$", "", body)
+        if overlay:
+            body = "auto_hide = true\n" + body
         text = f'{head}[bar]\nlayout = "{value}"\n{body}\n[{tail}'
         bar = tomllib.loads(text)["bar"]
         require(bar["width"] == 36 and bar["layout"] == value, "invalid test config")
@@ -293,6 +295,19 @@ esac
             pointer._wire(5, 1, pointer._args(pointer._now(), x, y, width, height))
             pointer._wire(5, 4)
             pointer.roundtrip()
+
+        def sharing(active):
+            graph = [
+                {"type": "PipeWire:Interface:Node", "id": 41,
+                 "info": {"state": "running", "props": {
+                     "media.class": "Video/Source", "media.role": "Screen"}}},
+                {"type": "PipeWire:Interface:Link", "id": 42,
+                 "info": {"state": "active", "output-node-id": 41}},
+            ] if active else [{"id": 41, "info": None}, {"id": 42, "info": None}]
+            with stream.open("a") as out:
+                print(json.dumps(graph, indent=2), file=out)
+            until(lambda: json.loads(run(BIN / "rustictl", "status", "--json"))
+                  ["desktop"]["calendar_private"] == active, "test screen sharing")
 
         def check_glyphs(cards, rest):
             # The grid is a dark glyph on an opaque accent. Track that glyph,
@@ -576,7 +591,7 @@ esac
                     until(lambda: expected in player("PlaybackStatus"), "outer playback hit area")
                 print("Spaces wheel and both edges of Play/Pause passed", flush=True)
 
-                for i, (name, h) in enumerate([("desk", APPS_HEIGHT), ("spaces", 283), ("music", 257),
+                for i, (name, h) in enumerate([("desk", APPS_HEIGHT), ("spaces", 379), ("music", 257),
                                               ("monitor", 376), ("system", 419)]):
                     pointer.click(cards[i][0]+24, height-32)
                     wait_for_surface(True)
@@ -741,19 +756,6 @@ esac
                     require(segments(capture("unlock-"+during)) == cards and not layers("rusti-popup"),
                             "stale " + during + " after unlock")
                 print("Lock mid-transition: no card, popup or keyboard grab left", flush=True)
-
-                def sharing(active):
-                    graph = [
-                        {"type": "PipeWire:Interface:Node", "id": 41,
-                         "info": {"state": "running", "props": {
-                             "media.class": "Video/Source", "media.role": "Screen"}}},
-                        {"type": "PipeWire:Interface:Link", "id": 42,
-                         "info": {"state": "active", "output-node-id": 41}},
-                    ] if active else [{"id": 41, "info": None}, {"id": 42, "info": None}]
-                    with stream.open("a") as out:
-                        print(json.dumps(graph, indent=2), file=out)
-                    until(lambda: json.loads(run(BIN / "rustictl", "status", "--json"))
-                          ["desktop"]["calendar_private"] == active, "test screen sharing")
 
                 pointer.click(cards[-1][1]-22, height-32)
                 until(lambda: layers("rusti-popup"), "calendar before share")
@@ -1031,8 +1033,143 @@ esac
                 pointer.click(cards[1][0]+20, height-32)
                 time.sleep(.4)  # reload with a card open
 
+        def check_overlay(key):
+            def zone(expected):
+                bars = layers("rusti-bar")
+                return len(bars) == 1 and bars[0]["exclusive_zone"] == expected
+
+            def hidden(tag):
+                diff = ImageChops.difference(background, capture(tag))
+                return all(hi < 5 for lo, hi in diff.crop((0, height-60, width, height)).getextrema())
+
+            def wake():
+                move(width//2, height-1)
+                until(lambda: len(segments(capture("edge"))) == 5, "bottom edge")
+                time.sleep(.2)
+                return segments(capture("shown"))
+
+            move(100, 100)
+            until(lambda: zone(54), "default reservation")
+            layout("ember-slim", True)
+            run(BIN / "rustictl", "reload")
+            until(lambda: zone(0), "overlay reservation")
+            time.sleep(.6)
+            require(len(segments(capture("starting"))) == 5, "overlay hid too soon")
+            until(lambda: hidden("hidden"), "dock fade after inactivity", seconds=3)
+            through(width//2, height-32)
+            cards = wake()
+            x = cards[1][0]+24
+            move(x, height-32)
+            time.sleep(2.4)
+            require(segments(capture("hover")) == cards, "dock hid under pointer")
+            pointer.click(x, height-32)
+            move(90, 86)
+            time.sleep(2.4)
+            require(zone(0) and layers("rusti-bar")[0]["h"] == height and
+                    visible_band(background, capture("held")) == (height-389, height-10),
+                    "open Workspaces moved or disappeared")
+            key(1)
+            until(lambda: hidden("dismissed"), "idle after dismissal")
+            key(57, super_key=True)
+            until(lambda: layers("rusti-launcher"), "search from auto-hide")
+            time.sleep(2.4)
+            require(zone(0) and len(segments(capture("search-reveal"))) > 1, "search lost dock")
+            key(1)
+            until(lambda: not layers("rusti-launcher") and hidden("after-search"), "hide after search")
+            run(BIN / "rustictl", "toggle", "control-center")
+            until(lambda: any(w["focused"] for w in layers("rusti-popup")), "Control Center")
+            time.sleep(.45)
+            key(64)
+            until(lambda: not layers("rusti-popup") and layers("rusti-bar")[0]["focused"], "F6")
+            time.sleep(2.4)
+            require(segments(capture("held-keyboard")) == cards, "F6 visit lost dock")
+            key(1)
+            run(BIN / "rustictl", "toggle", "bar")
+            until(lambda: not layers("rusti-bar"), "manual hide")
+            through(width//2, height-1)
+            run(BIN / "rustictl", "toggle", "bar")
+            until(lambda: zone(0), "overlay remap")
+            move(90, 86)
+            until(lambda: hidden("remapped"), "hide after remap")
+            sharing(True)
+            time.sleep(2.5)
+            require(zone(0) and len(segments(capture("share-awake"))) == len(cards)+1,
+                    "screen sharing did not keep capture indicator visible")
+            sharing(False)
+            until(lambda: hidden("share-dismissed"), "idle after screen sharing")
+            print("Edge, hover, open cards, Super+Space, F6, remap and capture passed", flush=True)
+
+            game = start("tile", "/usr/bin/python3", "-I", "-c", GAME)
+            def window():
+                return next((w for w in json.loads(run("umbriel", "windows", "--json"))
+                             if w["pid"] == game.pid), None)
+
+            def current():
+                return next(ws["layout"] for ws in json.loads(run("umbriel", "workspaces", "--json"))
+                            if ws["focused"])
+
+            until(window, "private tile")
+            time.sleep(.7)
+            full = window()["h"]
+            require(window()["y"]+full >= height-12, "tile still leaves room for dock")
+            under = capture("under")
+            move(width//2, height-1)
+            time.sleep(.4)
+            shown = capture("above")
+            require(zone(0) and window()["h"] == full, "revealing dock resized tile")
+            require(max(ImageChops.difference(under, shown).getpixel((width//2, height-44))) > 20,
+                    "dock did not reappear above the tile")
+            # Check each change on the collapsed dock before opening it again.
+            # Ignore the app icons, desktop background and system readings.
+            def workspace(tag):
+                move(width//2, height-1)
+                until(lambda: layers("rusti-bar")[0]["h"] <= 70, "rest before "+tag)
+                time.sleep(.4)
+                capture("compact-"+tag)
+                pointer.click(x, height-32)
+                until(lambda: layers("rusti-bar")[0]["h"] == height, "open layout controls")
+                move(90, 86)
+                time.sleep(.45)
+                return capture(tag)
+
+            view = workspace("tiled")
+            diff = ImageChops.difference(under, view)
+            # A focused tile changes its 2 px border when the dock takes
+            # focus. Look for a continuous run of card pixels inside it.
+            left = next(i for i in range(width-8)
+                        if all(max(diff.getpixel((i+j, height-300))) >= 20 for j in range(8)))
+            pointer.click(left+150, height-203)
+            until(lambda: window()["floating"] and current() == "scrolling", "float one by ID")
+            workspace("floating")
+            pointer.click(left+150, height-203)
+            until(lambda: not window()["floating"], "tile by ID")
+            for dx, name in [(265, "stacking"), (119, "dwindle"), (192, "master"), (46, "scrolling")]:
+                workspace("before-"+name)
+                pointer.click(left+dx, height-251)
+                until(lambda: current() == name, "select "+name)
+            until(lambda: not window()["floating"], "tiling restored")
+            # This fixture adds one 36 px app, shifting the centered opener by 18.
+            bounds = (x+4, height-42, x+32, height-22)
+            def symbol(tag):
+                with Image.open(evidence / f"compact-{tag}.png") as shot:
+                    return shot.crop(bounds).convert("L").point(lambda p: 255 if p > 120 else 0)
+            tiled = symbol("tiled")
+            for tag in ("floating", "before-dwindle", "before-master", "before-scrolling"):
+                require(ImageChops.difference(tiled, symbol(tag)).getbbox(), "stale icon "+tag)
+            move(90, 86)
+            time.sleep(2.7)
+            require(window()["h"] == full and zone(0), "mode change altered reservation")
+            layout("ember-slim")
+            run(BIN / "rustictl", "reload")
+            until(lambda: zone(54) and window()["h"] == full-54, "restore fixed dock")
+            print(f"Floating and stacking roundtrip, tile {full-54} → {full} px, no reflow", flush=True)
+            geometry["stop"](game)
+
         failures = []
-        for index, value in enumerate(("ember-slim", "left", "ember-slim")):
+        if auto_hide:
+            with cc["keyboard"](work, env, compositor, run) as key:
+                check_overlay(key)
+        for index, value in enumerate(() if auto_hide else ("ember-slim", "left", "ember-slim")):
             tag = f"{index}-{value}"
             if index:
                 layout(value)
@@ -1066,7 +1203,7 @@ esac
             except RuntimeError as error:
                 print(f"{tag}: {error}", flush=True)
                 failures.append(f"{tag}: {error}")
-        if not (narrow or hidpi or reduced or failures):
+        if not (auto_hide or narrow or hidpi or reduced or failures):
             cards = segments(shot)
             cc["peer"](sock, compositor)
             require(env["WLR_BACKENDS"] == "headless" and sock.parent == rt, "private output fixture")
@@ -1106,7 +1243,7 @@ esac
             print("Two outputs: Search used its own dock and closed on disconnect", flush=True)
         run(BIN / "rustictl", "quit")
         require(daemon.wait(timeout=5) == 0, "daemon failed to exit")
-        if reduced and not (narrow or hidpi or failures):
+        if reduced and not (auto_hide or narrow or hidpi or failures):
             # A fresh daemon on the private output, with a saved wallpaper
             # outside the configured collection. The setter must never run.
             wallpaper = work / "sample.png"
@@ -1207,6 +1344,7 @@ def main():
     parser.add_argument("--calm", action="store_true", help="Exercise low-intensity fades")
     parser.add_argument("--frames", action="store_true", help="Measure the Desk curve at 170 ms")
     parser.add_argument("--reduced", action="store_true", help="Disable motion and check early geometry")
+    parser.add_argument("--auto-hide", action="store_true", help="Check overlay input and window layouts")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--narrow", action="store_true", help="Use an 800 × 1080 logical output")
     output.add_argument("--hidpi", action="store_true", help="Use 1920 × 1080 at 200% scale")
@@ -1225,7 +1363,8 @@ def main():
     data = Path.home() / "Data/Work"
     with tempfile.TemporaryDirectory(prefix="em-", dir=data if data.is_dir() else None) as tmp:
         try:
-            check(Path(tmp), evidence, children, args.reduced, args.narrow, args.hidpi, args.calm, args.frames)
+            check(Path(tmp), evidence, children, args.reduced, args.narrow, args.hidpi, args.calm,
+                  args.frames, args.auto_hide)
         finally:
             for proc in reversed(children):
                 geometry["stop"](proc)

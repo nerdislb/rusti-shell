@@ -168,6 +168,9 @@ window.ember-attached.leaving .rusti-popup, window.ember-attached.leaving .palet
 .rusti-ember .ember-card {{
     transition: border-radius {radius_ms}ms ease-out;
 }}
+.rusti-ember .ember-strip {{
+    transition: opacity {out}ms ease-out;
+}}
 .rusti-ember .ember-card:hover {{
     box-shadow: inset 0 1px 0 alpha(@rusti_fg,0.49), inset 0 0 0 1px alpha(@rusti_accent,0.53),
         inset 0 -1px 0 alpha(@rusti_accent,0.18), 0 3px 9px rgba(6,5,21,0.21);

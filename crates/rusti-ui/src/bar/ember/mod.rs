@@ -21,6 +21,10 @@ const GAP: i32 = 10;
 const HEIGHT: i32 = 44;
 pub(crate) const ZONE: i32 = HEIGHT + GAP;
 
+pub(super) fn zone(config: &BarConfig) -> i32 {
+    if config.auto_hide { 0 } else { ZONE }
+}
+
 pub(crate) fn append_css(out: &mut String, opacity: f64) {
     for s in [
         include_str!("ember.css"),
@@ -349,8 +353,10 @@ impl BarWindow {
         }
     }
 
-    pub(super) fn sync_ember_fullscreen(&self, state: &CompositorState) {
+    pub(super) fn sync_ember_state(&self, state: &CompositorState) {
         let Some(ember) = &self.ember else { return };
+        // A layout or floating change need not change the workspace buttons.
+        ember.spaces.sync_layout(state, self.output_name());
         let covered = state
             .windows()
             .iter()
@@ -446,7 +452,7 @@ impl BarWindow {
             win.set_anchor(Edge::Top, !bottom);
             win.set_margin(Edge::Left, if bottom { 0 } else { inset(config) });
             if bottom {
-                win.set_exclusive_zone(ZONE);
+                win.set_exclusive_zone(zone(&config.bar));
             } else {
                 win.auto_exclusive_zone_enable();
             }
@@ -475,9 +481,15 @@ impl BarWindow {
         }
     }
 
-    pub(super) fn build_ember(&mut self, config: &Config) {
+    pub(super) fn build_ember(&mut self, config: &Config, tucked: bool) {
         self.set_layout(config);
-        let stage = Stage::new(&self.window, &self.monitor);
+        let dock = GtkBox::new(Horizontal, 0);
+        let stage = Stage::new(
+            &self.window,
+            &self.monitor,
+            config.bar.auto_hide.then_some(&dock),
+            tucked,
+        );
         let tx = self.action_tx.clone();
         let apps = GtkBox::new(Horizontal, 4);
         apps.add_css_class("ember-apps");
@@ -498,7 +510,6 @@ impl BarWindow {
                 .valign(Align::Center)
                 .build(),
         );
-        let dock = GtkBox::new(Horizontal, 0);
         self.populate_leaf_module(&dock, &ModuleId::Dock);
         apps.append(&horizontal_scroll(&dock));
         let search = simple_button("system-search-symbolic", "Search · Super + Space", {
@@ -747,6 +758,10 @@ impl BarWindow {
 }
 
 impl Ember {
+    pub(super) fn tucked(&self) -> bool {
+        self.stage.root.has_css_class("tucked")
+    }
+
     pub(super) fn monitor_visible(&self) -> bool {
         self.monitor
             .as_ref()
@@ -788,6 +803,7 @@ impl Ember {
     fn update_capture(&self) {
         let w = self.capturing.get() + if self.recording.get() { 48 } else { 0 };
         self.stage.adjust(Kind::Capture, Some(w + 16), w > 0);
+        self.stage.sync_auto_hide();
     }
     pub(super) fn update_packages(&self, hub: &crate::widget::Hub) {
         if let Some(pin) = &self.updates {

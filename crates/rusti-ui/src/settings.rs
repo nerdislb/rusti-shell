@@ -250,6 +250,23 @@ fn populate(form: &Row, c: &Config, draft: &Draft, recent: &RecentApps) {
         }
     });
     row.append(&switch);
+    let behavior = Row::new(Orientation::Vertical, 2);
+    draft.toggle(
+        &behavior,
+        "Auto-hide dock",
+        "bar",
+        "auto_hide",
+        c.bar.auto_hide,
+    );
+    behavior.append(&text(
+        "Windows use the full screen. The dock hides after 2 seconds. Move to the bottom edge to show it.",
+        "cc-toggle-sub",
+    ));
+    group.append(&behavior);
+    switch
+        .bind_property("active", &behavior, "visible")
+        .sync_create()
+        .build();
     let width = draft.number(
         &group,
         "Bar width",

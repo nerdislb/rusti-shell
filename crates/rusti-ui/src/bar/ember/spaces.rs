@@ -12,7 +12,7 @@ use gtk4::{
 };
 use rusti_core::control::AgentCounts;
 use rusti_services::agents::AgentList;
-use rusti_umbriel::UmbrielAction;
+use rusti_umbriel::{CompositorState, UmbrielAction};
 
 use crate::{
     access,
@@ -43,6 +43,10 @@ pub(super) struct Spaces {
     list: GtkBox,
     rows: RefCell<Vec<WorkspaceRow>>,
     last: RefCell<Vec<WorkspaceView>>,
+    mode: Rc<RefCell<Mode>>,
+    layouts: [Button; 4],
+    window_toggle: Button,
+    window_state: Label,
     agents: Button,
     agent_count: Label,
     activity: Label,
@@ -161,9 +165,65 @@ impl Drop for FocusRing {
 // A 30 px focus ring, a five-position strip and room for the hit target.
 pub(super) const WIDTH: i32 = 88;
 
+const LAYOUTS: [(&str, &str, &str); 4] = [
+    ("scrolling", "Scrolling", "view-dual-symbolic"),
+    ("dwindle", "Dwindle", "view-grid-symbolic"),
+    ("master", "Master", "sidebar-show-symbolic"),
+    ("stacking", "Stacking", "edit-copy-symbolic"),
+];
+
+#[derive(Default, PartialEq)]
+struct Mode {
+    layout: Option<(&'static str, &'static str, &'static str)>,
+    focused: bool,
+    window: Option<(String, bool)>,
+}
+
+impl Mode {
+    fn read(state: &CompositorState, output: &str) -> Self {
+        let Some(ws) = state
+            .workspaces()
+            .iter()
+            .find(|w| w.output == output && w.active)
+        else {
+            return Self::default();
+        };
+        // A layer grab temporarily clears window.active. Use Umbriel's
+        // remembered focus for this workspace, never a global fallback.
+        let window = state.windows().iter().find(|w| {
+            w.workspace == ws.id
+                && w.output == output
+                && w.visible
+                && !w.minimized
+                && !w.id.is_empty()
+                && w.id == ws.focused_window
+        });
+        Self {
+            layout: LAYOUTS.into_iter().find(|(name, _, _)| *name == ws.layout),
+            focused: ws.focused,
+            window: window.map(|w| (w.id.clone(), w.floating)),
+        }
+    }
+
+    fn stacking(&self) -> bool {
+        matches!(self.layout, Some(("stacking", _, _)))
+    }
+
+    fn floating(&self) -> bool {
+        matches!(self.window, Some((_, true)))
+    }
+
+    fn target(&self) -> Option<&str> {
+        if self.stacking() || self.layout.is_none() {
+            return None;
+        }
+        self.window.as_ref().map(|(id, _)| id.as_str())
+    }
+}
+
 // Enough room for four full rows and a hint of scrolling on larger lists.
 pub(super) fn panel_size(count: usize) -> (i32, i32) {
-    (312, 238 + 45 * count.clamp(1, 4) as i32)
+    (312, 334 + 45 * count.clamp(1, 4) as i32)
 }
 
 // Above five spaces a moving window of dots would leave the current
@@ -364,6 +424,51 @@ impl Spaces {
         scroll.set_child(Some(&list));
         detail.append(&scroll);
 
+        let mode = Rc::new(RefCell::new(Mode::default()));
+        let choices = GtkBox::new(Orientation::Horizontal, 3);
+        choices.set_homogeneous(true);
+        choices.add_css_class("ember-layouts");
+        let layouts = LAYOUTS.map(|(layout, name, _)| {
+            let b = button(
+                &Label::new(Some(name)),
+                &format!("Workspace layout · {name}"),
+            );
+            b.set_sensitive(false);
+            let state = mode.clone();
+            let send = tx.clone();
+            b.connect_clicked(move |_| {
+                if state.borrow().focused {
+                    send_ui_action(
+                        &send,
+                        UiAction::Umbriel(UmbrielAction::WorkspaceSetLayout { layout }),
+                    );
+                }
+            });
+            choices.append(&b);
+            b
+        });
+        detail.append(&choices);
+        let window = GtkBox::new(Orientation::Horizontal, 8);
+        let caption = label("Active window", "ember-spaces-name");
+        caption.set_hexpand(true);
+        let window_state = label("None", "ember-spaces-count");
+        window.append(&caption);
+        window.append(&window_state);
+        window.append(&icon("object-flip-horizontal-symbolic", 16));
+        let window_toggle = button(&window, "Float or tile the active window");
+        window_toggle.set_sensitive(false);
+        let state = mode.clone();
+        let send = tx.clone();
+        window_toggle.connect_clicked(move |_| {
+            if let Some(id) = state.borrow().target() {
+                send_ui_action(
+                    &send,
+                    UiAction::Umbriel(UmbrielAction::WindowToggleFloating { window: id.into() }),
+                );
+            }
+        });
+        detail.append(&window_toggle);
+
         let summary = GtkBox::new(Orientation::Vertical, 3);
         summary.set_valign(Align::Center);
         let header = GtkBox::new(Orientation::Horizontal, 8);
@@ -436,6 +541,10 @@ impl Spaces {
             list,
             rows: RefCell::default(),
             last: RefCell::default(),
+            mode,
+            layouts,
+            window_toggle,
+            window_state,
             agents,
             agent_count,
             activity,
@@ -444,17 +553,61 @@ impl Spaces {
         }
     }
 
+    pub(super) fn sync_layout(&self, state: &CompositorState, output: &str) {
+        let mode = Mode::read(state, output);
+        if *self.mode.borrow() == mode {
+            return;
+        }
+        for (button, layout) in self.layouts.iter().zip(LAYOUTS) {
+            let selected = mode.layout == Some(layout);
+            set_css_class_active(button, "active", selected);
+            access::pressed(button, selected);
+            // workspace-set-layout only targets the focused output.
+            button.set_sensitive(mode.focused);
+        }
+        let (name, hint) = if mode.stacking() {
+            (
+                "All floating",
+                "Choose a tiling layout to tile individual windows",
+            )
+        } else if mode.target().is_none() {
+            ("None", "No active window")
+        } else if mode.floating() {
+            ("Floating", "Tile active window · Super + T")
+        } else {
+            ("Tiled", "Float active window · Super + T")
+        };
+        self.window_state.set_text(name);
+        self.window_toggle.set_sensitive(mode.target().is_some());
+        self.window_toggle.set_tooltip_text(Some(hint));
+        access::label(&self.window_toggle, hint);
+        access::pressed(&self.window_toggle, mode.floating() || mode.stacking());
+        self.mode.replace(mode);
+        self.sync_compact();
+    }
+
     fn sync_compact(&self) {
         let focus = self.timer_text.get_visible();
         let caption = self.workspace.borrow();
         let windows = self.windows.get();
         let stat = compact_stat(self.agent_counts.get(), focus);
         let urgent = self.urgent.borrow();
+        let mode = self.mode.borrow();
+        let show_mode = urgent.is_empty() && stat.alert.is_none() && !focus;
         let symbol = if !urgent.is_empty() && stat.alert.is_none() && !focus {
             "dialog-warning-symbolic"
+        } else if show_mode && mode.floating() && !mode.stacking() {
+            "focus-windows-symbolic"
+        } else if show_mode && let Some((_, _, icon)) = mode.layout {
+            icon
         } else {
             stat.icon
         };
+        set_css_class_active(
+            &self.status_icon,
+            "floating",
+            show_mode && (mode.floating() || mode.stacking()),
+        );
         set_css_class_active(&self.opener, "urgent", !urgent.is_empty());
         set_css_class_active(
             &self.compact,
@@ -475,6 +628,12 @@ impl Spaces {
             || "Workspaces".into(),
             |n| format!("Workspace {} · {}", caption, window_count(n)),
         );
+        if let Some((_, name, _)) = mode.layout {
+            title.push_str(&format!(" · {name}"));
+            if mode.floating() && !mode.stacking() {
+                title.push_str(" · Floating window");
+            }
+        }
         if !urgent.is_empty() {
             title.push_str(&format!(" · Urgent workspaces · {urgent}"));
         }
@@ -671,6 +830,13 @@ button.ember-spaces-button {
 }
 button.ember-spaces-opener { padding: 0 5px 0 2px; }
 .ember-space-symbol { color: alpha(@rusti_fg, 0.81); }
+.ember-space-symbol.floating { color: @rusti_accent; }
+.ember-layouts button.ember-spaces-button {
+    padding: 0 2px;
+    background: alpha(@rusti_fg, 0.06);
+    font-size: 13px;
+}
+.ember-layouts button.ember-spaces-button.active { color: @rusti_accent; }
 .ember-spaces-detail button.ember-spaces-button { min-height: 42px; }
 button.ember-spaces-button.active {
     background: alpha(@rusti_accent, 0.14);
@@ -723,6 +889,42 @@ mod tests {
     use rusti_services::agents::{Agent, AgentState, Need};
 
     #[test]
+    fn floating_target_follows_the_local_workspace_even_during_a_menu_grab() {
+        use rusti_umbriel::{UmbrielEvent, Window, Workspace};
+        let mut state = CompositorState::new();
+        let mut ws = Workspace {
+            id: "ws-2".into(),
+            output: "B".into(),
+            active: true,
+            layout: "scrolling".into(),
+            focused_window: "win-1".into(),
+            ..Workspace::default()
+        };
+        let mut win = Window {
+            id: "win-1".into(),
+            output: "A".into(),
+            workspace: "ws-2".into(),
+            visible: true,
+            ..Window::default()
+        };
+        state.apply_event(UmbrielEvent::Workspaces(vec![ws.clone()]));
+        state.apply_event(UmbrielEvent::Windows(vec![win.clone()]));
+        assert!(Mode::read(&state, "B").target().is_none());
+        win.output = "B".into();
+        state.apply_event(UmbrielEvent::Windows(vec![win.clone()]));
+        let local = Mode::read(&state, "B");
+        assert!(!local.focused && !local.floating());
+        assert_eq!(local.target(), Some("win-1"));
+        win.floating = true;
+        state.apply_event(UmbrielEvent::Windows(vec![win]));
+        assert!(Mode::read(&state, "B").floating());
+        ws.layout = "stacking".into();
+        state.apply_event(UmbrielEvent::Workspaces(vec![ws]));
+        assert!(Mode::read(&state, "B").target().is_none());
+        assert!(Mode::read(&state, "A").target().is_none());
+    }
+
+    #[test]
     fn page_indicators_follow_the_active_space_without_growing_the_face() {
         for count in 6..=35 {
             assert_eq!(thumb_offset(count, 0), 0);
@@ -731,7 +933,7 @@ mod tests {
                 assert!(thumb_offset(count, active) > thumb_offset(count, active - 1));
             }
         }
-        assert_eq!(panel_size(1), (312, 283));
+        assert_eq!(panel_size(1), (312, 379));
         assert_eq!(panel_size(20), panel_size(4));
     }
 

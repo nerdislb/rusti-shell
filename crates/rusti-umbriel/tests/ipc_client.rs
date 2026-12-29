@@ -295,6 +295,18 @@ fn overview_uses_explicit_actions_without_a_window_or_focus_command() {
 
 #[test]
 fn test_action_serialization_matches_umbriel_typed_schema() {
+    assert_eq!(
+        serde_json::to_value(UmbrielAction::WorkspaceSetLayout { layout: "stacking" })
+            .expect("workspace layout"),
+        json!({"cmd":"action","action":"workspace-set-layout","layout":"stacking"})
+    );
+    assert_eq!(
+        serde_json::to_value(UmbrielAction::WindowToggleFloating {
+            window: "win-1".into()
+        })
+        .expect("floating window"),
+        json!({"cmd":"action","action":"window-toggle-floating","window":"win-1"})
+    );
     let switch_with_output = UmbrielAction::WorkspaceSwitch {
         workspace: 2,
         output: Some("eDP-1".to_owned()),

@@ -298,6 +298,12 @@ pub enum UmbrielAction {
     },
     WorkspaceNext,
     WorkspacePrevious,
+    WorkspaceSetLayout {
+        layout: &'static str,
+    },
+    WindowToggleFloating {
+        window: String,
+    },
     OverviewOpen,
     OverviewClose,
     WindowFocus {
@@ -331,6 +337,12 @@ enum ActionBody<'a> {
     },
     WorkspaceNext,
     WorkspacePrevious,
+    WorkspaceSetLayout {
+        layout: &'static str,
+    },
+    WindowToggleFloating {
+        window: &'a str,
+    },
     OverviewOpen,
     OverviewClose,
     WindowFocus {
@@ -360,6 +372,8 @@ impl Serialize for UmbrielAction {
             Self::OverviewClose => ActionBody::OverviewClose,
             Self::WorkspaceNext => ActionBody::WorkspaceNext,
             Self::WorkspacePrevious => ActionBody::WorkspacePrevious,
+            Self::WorkspaceSetLayout { layout } => ActionBody::WorkspaceSetLayout { layout },
+            Self::WindowToggleFloating { window } => ActionBody::WindowToggleFloating { window },
             Self::WindowFocus { window } => ActionBody::WindowFocus { window },
             Self::Spawn { command } => ActionBody::Spawn { command },
             Self::SessionQuit => ActionBody::SessionQuit,

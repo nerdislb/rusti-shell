@@ -698,6 +698,8 @@ pub struct ForecastLocation {
 #[serde(default)]
 pub struct BarConfig {
     pub layout: BarLayout,
+    /// Let windows use the entire output under the Ember Slim dock.
+    pub auto_hide: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub weather: Option<ForecastLocation>,
     #[serde(deserialize_with = "deserialize_bar_width")]
@@ -742,6 +744,7 @@ impl Default for BarConfig {
     fn default() -> Self {
         Self {
             layout: BarLayout::default(),
+            auto_hide: false,
             weather: None,
             width: Self::DEFAULT_WIDTH,
             opacity: Self::DEFAULT_OPACITY,

@@ -1,4 +1,8 @@
 window.rusti-ember, .ember-stage { background: transparent; padding: 0; border: 0; box-shadow: none; }
+/* A completely empty GTK snapshot can leave the last frame and input
+   region on the Wayland surface. Submit a clear frame even without motion. */
+.ember-stage.tucked { background-image: linear-gradient(transparent, transparent); }
+.ember-stage.tucked .ember-strip { opacity: 0; }
 .ember-card {
   border-radius: 16px;
   color: @rusti_fg;
